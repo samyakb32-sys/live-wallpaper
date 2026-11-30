@@ -108,24 +108,15 @@ fn to_color_image(img: &DynamicImage) -> ColorImage {
     ColorImage::from_rgba_unmultiplied([rgba.width() as usize, rgba.height() as usize], rgba.as_raw())
 }
 
-/// Grab one frame from a video with mpv (or ffmpeg, if that is what's installed).
+/// Grab one frame from a video with the bundled mpv.
 fn video_frame(path: &Path) -> Option<DynamicImage> {
+    let mpv = player::find_mpv()?;
     let tmp = std::env::temp_dir().join(format!("live-wallpaper-thumb-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&tmp);
     std::fs::create_dir_all(&tmp).ok()?;
 
-    let mut cmd = if let Some(mpv) = player::find_mpv() {
-        let mut c = Command::new(mpv);
-        c.args(player::thumbnail_args(path, &tmp));
-        c
-    } else {
-        let mut c = Command::new("ffmpeg");
-        c.args(["-loglevel", "error", "-ss", "1", "-i"])
-            .arg(path)
-            .args(["-frames:v", "1"])
-            .arg(tmp.join("frame.png"));
-        c
-    };
+    let mut cmd = Command::new(mpv);
+    cmd.args(player::thumbnail_args(path, &tmp));
     player::no_window(&mut cmd).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
 
     let frame = run_with_timeout(&mut cmd, Duration::from_secs(15))

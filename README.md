@@ -59,14 +59,7 @@ Settings yahan save hoti hain: `%APPDATA%\live-wallpaper\config.json`.
 cargo build --release
 ```
 
-Windows ke alawa kisi OS par yeh sirf UI ka design preview chalata hai (screenshots ke liye):
-
-```bash
-cargo run -- --preview --page library video.mp4 image.png
-cargo run -- --preview --splash --backdrop desktop.png   # startup animation
-```
-
-Windows par `target\release\live-wallpaper.exe` ke saath [mpv](https://mpv.io/installation/) ka `mpv.exe` (Windows build, jaise [shinchiro/mpv-winbuild-cmake](https://github.com/shinchiro/mpv-winbuild-cmake/releases)) usi folder me rakho.
+`target\release\live-wallpaper.exe` ke saath [mpv](https://mpv.io/installation/) ka `mpv.exe` (Windows build, jaise [shinchiro/mpv-winbuild-cmake](https://github.com/shinchiro/mpv-winbuild-cmake/releases)) usi folder me rakho.
 
 ## Kaise kaam karta hai
 
