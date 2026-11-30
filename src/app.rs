@@ -24,14 +24,17 @@ thread_local! {
 
 struct Args {
     background: bool,
+    uninstall: bool,
     file: Option<PathBuf>,
 }
 
 fn parse_args() -> Args {
-    let mut args = Args { background: false, file: None };
+    let mut args = Args { background: false, uninstall: false, file: None };
     for a in std::env::args_os().skip(1) {
         if a == "--background" {
             args.background = true;
+        } else if a == "--uninstall" {
+            args.uninstall = true;
         } else {
             args.file = Some(PathBuf::from(a));
         }
@@ -41,6 +44,13 @@ fn parse_args() -> Args {
 
 pub fn run() -> eframe::Result<()> {
     let args = parse_args();
+    if args.uninstall {
+        // Run by the uninstaller (after it has closed the app): undo what we
+        // changed outside our own folder.
+        let _ = config::set_autostart(false);
+        desktop::restore_static_wallpaper();
+        return Ok(());
+    }
     if !single_instance() {
         return Ok(());
     }
@@ -50,6 +60,10 @@ pub fn run() -> eframe::Result<()> {
     }
 
     let mut config = Config::load();
+    // Keep the login entry pointing at this exe, e.g. after an update or a move.
+    if config.autostart {
+        let _ = config::set_autostart(true);
+    }
     if let Some(file) = args.file {
         config.add_to_library(file.clone());
         config.path = Some(file);

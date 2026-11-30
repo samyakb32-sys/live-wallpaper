@@ -55,8 +55,23 @@ jobs:
           name: LiveWallpaper-windows-x64
           path: dist/LiveWallpaper
 
+      - name: Build installer
+        shell: bash
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          choco install innosetup -y --no-progress >/dev/null
+          "/c/Program Files (x86)/Inno Setup 6/ISCC.exe" "//DAppVersion=$version" installer/live-wallpaper.iss
+          ls dist
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: LiveWallpaper-Setup
+          path: dist/LiveWallpaper-Setup-*.exe
+
       - name: Publish release (on version tags)
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
-          files: LiveWallpaper-windows-x64.zip
+          files: |
+            LiveWallpaper-windows-x64.zip
+            dist/LiveWallpaper-Setup-*.exe

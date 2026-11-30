@@ -6,12 +6,15 @@ A tiny Rust app that sets a looping video or a still image as your Windows deskt
 
 ![Library](docs/library.png)
 
-## Download aur chalana
+## Install
 
-1. GitHub par is repo ka **Actions** tab kholo, sabse naya green build chuno, aur neeche se **LiveWallpaper-windows-x64** download karo. (Agar `v…` tag wali Release bani hai, toh wahan se zip lo.)
-2. Zip ko kisi folder me unzip karo. Usme `live-wallpaper.exe` aur `mpv.exe` dono hone chahiye. **Dono ek hi folder me rakho.**
-3. `live-wallpaper.exe` chalao.
-4. **+ Add wallpaper** dabao aur ek ya zyada files chuno. Library me kisi bhi card par click karo, wallpaper turant lag jayega.
+**Installer (recommended):** `LiveWallpaper-Setup-<version>.exe` download karke chalao. Yeh app ko install karta hai, **Start menu** aur **Desktop** pe shortcut lagata hai, aur Windows Settings → Apps me uninstall ka option deta hai. Admin password nahi maangta (sirf aapke user ke liye install hota hai).
+
+**Portable zip:** `LiveWallpaper-windows-x64.zip` unzip karo, `live-wallpaper.exe` aur `mpv.exe` ko ek hi folder me rakho, aur `live-wallpaper.exe` chalao. Isme Start menu shortcut nahi banta.
+
+Dono file GitHub ke **Actions** tab me sabse naye green build ke neeche milti hain (aur Releases me, agar release bani ho).
+
+**+ Add wallpaper** dabao aur ek ya zyada files chuno. Library me kisi bhi card par click karo, wallpaper turant lag jayega. Window band (✕) karne par app band nahi hota, **tray** (ghadi ke paas, `^` me) me chalta rehta hai.
 
 Windows SmartScreen "unknown publisher" bole toh **More info → Run anyway** dabao (app signed nahi hai).
 
@@ -66,6 +69,8 @@ Windows par `target\release\live-wallpaper.exe` ke saath [mpv](https://mpv.io/in
 - `src/ui.rs` + `src/theme.rs`: dark, glassy interface (custom title bar, sidebar, library cards, now-playing bar).
 - `src/splash.rs`: startup animation (transparent window, glass card, progress jo asli startup kaam se juda hai).
 - `src/thumbs.rs`: library thumbnails, background thread me bante hain aur disk par cache hote hain.
+- `installer/live-wallpaper.iss`: Inno Setup installer (Start menu + Desktop shortcut, uninstaller).
+- `build.rs` + `assets/app.ico`: exe me icon aur version info.
 - `src/app.rs`: Windows window setup, tray icon, aur UI ko asli engine se jodta hai.
 
 mpv apne license (GPLv2+/LGPL) ke saath alag program ke roop me bundle hota hai.
