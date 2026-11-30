@@ -59,8 +59,9 @@ pub fn is_image(path: &Path) -> bool {
         .unwrap_or(false)
 }
 
-/// Full mpv command line for playing `path` inside window `wid`, with or without its audio.
-pub fn mpv_args(path: &Path, fit: FitMode, wid: isize, ipc_name: &str, sound: bool) -> Vec<OsString> {
+/// Full mpv command line for playing `path` inside window `wid`, with or without its
+/// audio. `layered`: the window is the layered kind the Windows 11 24H2 desktop needs.
+pub fn mpv_args(path: &Path, fit: FitMode, wid: isize, ipc_name: &str, sound: bool, layered: bool) -> Vec<OsString> {
     let mut args: Vec<OsString> = [
         "--no-config",
         "--loop-file=inf",
@@ -72,29 +73,34 @@ pub fn mpv_args(path: &Path, fit: FitMode, wid: isize, ipc_name: &str, sound: bo
         "--hwdec=auto-safe",
         "--really-quiet",
         "--terminal=no",
-        // Classic (bit-blt) presentation: the flip model renders black inside the
-        // layered windows that the Windows 11 24H2 desktop requires.
-        "--d3d11-flip=no",
-        // Keep it light: the classic renderer with its fast scaling profile, a small
-        // read-ahead buffer (default can reach ~150 MB), nothing we never show
-        // (subtitles, stats, web streams), and a lower priority so games and other
-        // apps always get the CPU first. The wallpaper itself never pauses.
+        // Light: the classic renderer with its fast scaling profile, and nothing we
+        // never show (subtitles, stats, web streams).
         "--vo=gpu",
         "--profile=fast",
-        "--demuxer-max-bytes=32MiB",
-        "--demuxer-max-back-bytes=0",
         "--sid=no",
         "--sub-auto=no",
         "--audio-file-auto=no",
         "--ytdl=no",
         "--load-stats-overlay=no",
-        "--priority=belownormal",
+        // Smooth: keep ~10 s of video in memory (capped at 64 MiB) instead of mpv's
+        // ~1 s default for local files, so a busy disk while an app opens can't
+        // starve playback. Normal priority, so a CPU spike doesn't freeze it.
+        "--cache=yes",
+        "--cache-secs=10",
+        "--demuxer-readahead-secs=10",
+        "--demuxer-max-bytes=64MiB",
+        "--demuxer-max-back-bytes=0",
     ]
     .iter()
     .map(OsString::from)
     .collect();
 
     args.push(if sound { "--volume=100" } else { "--no-audio" }.into());
+    if layered {
+        // Classic (bit-blt) presentation: the flip model renders black inside layered
+        // windows. Only used there, since it costs an extra copy per frame.
+        args.push("--d3d11-flip=no".into());
+    }
     if is_image(path) {
         args.push("--image-display-duration=inf".into());
     }
@@ -187,13 +193,14 @@ mod win {
             wid: isize,
             index: usize,
             sound: bool,
+            layered: bool,
             log_file: Option<&Path>,
         ) -> Result<Self, String> {
             let pipe = format!(r"\\.\pipe\live-wallpaper-{}-{}", std::process::id(), index);
             let mpv = super::find_mpv().ok_or(
                 "mpv.exe was not found. Keep mpv.exe in the same folder as live-wallpaper.exe.",
             )?;
-            let mut args = super::mpv_args(path, fit, wid, &pipe, sound);
+            let mut args = super::mpv_args(path, fit, wid, &pipe, sound, layered);
             if let Some(log) = log_file {
                 // Options must come before the "--" that precedes the file name.
                 let mut opt = std::ffi::OsString::from("--log-file=");
@@ -275,15 +282,16 @@ mod tests {
     #[test]
     fn video_args_fill() {
         let p = PathBuf::from("rain.mp4");
-        let a = mpv_args(&p, FitMode::Fill, 1234, r"\\.\pipe\x", false);
+        let a = mpv_args(&p, FitMode::Fill, 1234, r"\\.\pipe\x", false, false);
         let s: Vec<String> = a.iter().map(|o| o.to_string_lossy().into_owned()).collect();
         assert!(s.contains(&"--wid=1234".to_string()));
         assert!(s.contains(&"--panscan=1.0".to_string()));
         assert!(s.contains(&"--loop-file=inf".to_string()));
         assert!(s.contains(&"--no-audio".to_string()), "silent by default");
-        assert!(s.contains(&"--d3d11-flip=no".to_string()));
-        for light in ["--profile=fast", "--demuxer-max-bytes=32MiB", "--priority=belownormal"] {
-            assert!(s.contains(&light.to_string()), "{light}");
+        assert!(!s.contains(&"--d3d11-flip=no".to_string()), "only for layered windows");
+        assert!(!s.iter().any(|x| x.starts_with("--priority")), "normal priority, so it never stalls");
+        for opt in ["--profile=fast", "--cache=yes", "--demuxer-readahead-secs=10", "--demuxer-max-bytes=64MiB"] {
+            assert!(s.contains(&opt.to_string()), "{opt}");
         }
         assert!(!s.iter().any(|x| x.starts_with("--image-display-duration")));
         // The file comes last, after `--`, so names starting with '-' are safe.
@@ -309,10 +317,11 @@ mod tests {
 
     #[test]
     fn sound_keeps_the_audio_track() {
-        let a = mpv_args(Path::new("rain.mp4"), FitMode::Fill, 1, "p", true);
+        let a = mpv_args(Path::new("rain.mp4"), FitMode::Fill, 1, "p", true, true);
         let s: Vec<String> = a.iter().map(|o| o.to_string_lossy().into_owned()).collect();
         assert!(!s.contains(&"--no-audio".to_string()));
         assert!(s.contains(&"--volume=100".to_string()));
+        assert!(s.contains(&"--d3d11-flip=no".to_string()), "layered window");
     }
 
     #[test]
@@ -326,7 +335,7 @@ mod tests {
 
     #[test]
     fn image_args_stay_forever() {
-        let a = mpv_args(Path::new("sky.png"), FitMode::Fit, 1, "p", false);
+        let a = mpv_args(Path::new("sky.png"), FitMode::Fit, 1, "p", false, false);
         let s: Vec<String> = a.iter().map(|o| o.to_string_lossy().into_owned()).collect();
         assert!(s.contains(&"--image-display-duration=inf".to_string()));
         assert!(s.contains(&"--panscan=0".to_string()));

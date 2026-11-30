@@ -361,6 +361,47 @@ pub fn show_window(hwnd: isize) {
         let _ = ShowWindow(h, SW_RESTORE);
         let _ = SetForegroundWindow(h);
     }
+    refresh_frame(hwnd);
+}
+
+/// Keep our borderless app window truly borderless.
+///
+/// winit keeps the title-bar styles on undecorated windows and hides them by
+/// answering `WM_NCCALCSIZE`; on some Windows 10 setups that answer comes too late
+/// and a white title-bar strip stays, pushing the interface down. A subclass that
+/// always answers "no frame at all", plus a forced frame recalculation, fixes it.
+pub fn make_borderless(hwnd: isize) {
+    use windows::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
+
+    unsafe extern "system" fn no_frame(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM, _id: usize, _data: usize) -> LRESULT {
+        if msg == WM_NCCALCSIZE && wp.0 != 0 {
+            // Client area = whole window: no caption, no borders.
+            return LRESULT(0);
+        }
+        DefSubclassProc(hwnd, msg, wp, lp)
+    }
+
+    unsafe {
+        if !SetWindowSubclass(to_hwnd(hwnd), Some(no_frame), 1, 0).as_bool() {
+            crate::log::log("could not subclass the app window for borderless mode");
+        }
+    }
+    refresh_frame(hwnd);
+}
+
+/// Ask Windows to recompute the window frame (sends WM_NCCALCSIZE again).
+fn refresh_frame(hwnd: isize) {
+    unsafe {
+        let _ = SetWindowPos(
+            to_hwnd(hwnd),
+            None,
+            0,
+            0,
+            0,
+            0,
+            SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_NOACTIVATE,
+        );
+    }
 }
 
 pub fn hide_window(hwnd: isize) {

@@ -272,7 +272,8 @@ impl Engine {
             let hwnd = desktop::create_host(&parent, monitor.relative_to(origin))?;
             // Only the first screen plays audio (otherwise it echoes) and writes the mpv log.
             let log_file = if i == 0 { mpv_log.as_deref() } else { None };
-            match Player::spawn(path, opts.fit, desktop::from_hwnd(hwnd), i, opts.sound && i == 0, log_file) {
+            let layered = parent.raised_desktop.is_some();
+            match Player::spawn(path, opts.fit, desktop::from_hwnd(hwnd), i, opts.sound && i == 0, layered, log_file) {
                 Ok(player) => self.hosts.push(Host { hwnd: desktop::from_hwnd(hwnd), player: Some(player) }),
                 Err(e) => {
                     desktop::destroy(hwnd);

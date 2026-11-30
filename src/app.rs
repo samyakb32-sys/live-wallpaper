@@ -89,6 +89,7 @@ pub fn run() -> eframe::Result<()> {
                 Ok(RawWindowHandle::Win32(h)) => h.hwnd.get(),
                 _ => 0,
             };
+            desktop::make_borderless(hwnd);
             if !with_splash {
                 round_corners(hwnd);
             }
