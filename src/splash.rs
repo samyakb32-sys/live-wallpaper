@@ -16,7 +16,7 @@ use crate::theme::{self, ACCENT, ACCENT_2};
 pub const WINDOW_SIZE: [f32; 2] = [560.0, 520.0];
 
 const CARD_W: f32 = 432.0;
-const CARD_H: f32 = 364.0;
+const CARD_H: f32 = 396.0;
 const PROGRESS_START: f64 = 0.95;
 const PROGRESS_LEN: f64 = 1.6;
 const EXIT_START: f64 = PROGRESS_START + PROGRESS_LEN + 0.45;
@@ -30,6 +30,10 @@ const STEPS: [(f32, &str); 5] = [
     (0.72, "Calibrating motion behind your icons…"),
     (0.995, "Ready"),
 ];
+
+/// Shown at the foot of the startup card, followed by a painted 😁 (egui's emoji
+/// font is monochrome, so the face is drawn in colour instead).
+pub const CREDIT: &str = "MADE BY SAMYAK BHADKE  ·  enjoy";
 
 const NAME_TOP: Color32 = Color32::from_rgb(255, 255, 255);
 const NAME_TINT: Color32 = Color32::from_rgb(199, 210, 254);
@@ -159,12 +163,24 @@ impl Splash {
         lower.multiply_opacity(ease_out_cubic(clamp01(((t - 0.7) / 0.4) as f32)));
         progress_bar(&lower, card, progress, t);
         lower.text(
-            pos2(card.center().x, card.bottom() - 34.0 - 7.0),
+            pos2(card.center().x, card.bottom() - 66.0 - 7.0),
             Align2::CENTER_CENTER,
             format!("V{}  ·  WRITTEN IN RUST  ·  MP4  ·  MKV  ·  WEBM  ·  GIF", env!("CARGO_PKG_VERSION")),
             FontId::proportional(10.5),
             white(92),
         );
+
+        // Credit line at the foot of the card.
+        let credit_in = ease_out_cubic(clamp01(((t - 1.2) / 0.6) as f32));
+        let mut credit = painter.clone();
+        credit.multiply_opacity(credit_in);
+        let galley = credit.layout_no_wrap(CREDIT.to_owned(), FontId::proportional(13.0), NAME_TINT);
+        let face = 16.0;
+        let total = galley.size().x + 6.0 + face;
+        let y = card.bottom() - 34.0 + 6.0 * (1.0 - credit_in);
+        let left = card.center().x - total / 2.0;
+        credit.galley(pos2(left, y - galley.size().y / 2.0), galley.clone(), NAME_TINT);
+        grin_face(&credit, pos2(left + galley.size().x + 6.0 + face / 2.0, y), face / 2.0);
 
         // "Starting…" hint under the card, with a shadow so it reads on any wallpaper.
         let hint_alpha = (0.45 + 0.55 * (0.5 + 0.5 * (t as f32 * std::f32::consts::TAU / 1.8).sin())) * opacity;
@@ -347,6 +363,34 @@ fn progress_bar(painter: &Painter, card: Rect, progress: f32, t: f64) {
     let mid = Rect::from_min_size(pos2(sx + sheen_w / 2.0, fill.top()), vec2(sheen_w / 2.0, fill.height()));
     theme::gradient_rect(&clipped, Rect::from_min_max(band.min, pos2(mid.left(), band.bottom())), Color32::TRANSPARENT, white(90));
     theme::gradient_rect(&clipped, mid, white(90), Color32::TRANSPARENT);
+}
+
+/// A colourful "grinning face with smiling eyes" (😁), drawn with shapes.
+fn grin_face(painter: &Painter, c: egui::Pos2, r: f32) {
+    let yellow = Color32::from_rgb(255, 204, 77);
+    let brown = Color32::from_rgb(102, 69, 0);
+    painter.circle(c, r, yellow, Stroke::new(1.0_f32, Color32::from_rgb(230, 160, 30)));
+    // Smiling eyes: little upside-down "v" shapes.
+    let eye = Stroke::new(1.3_f32, brown);
+    for dx in [-0.38, 0.38] {
+        let e = c + vec2(dx * r, -0.22 * r);
+        painter.line_segment([e + vec2(-0.2 * r, 0.12 * r), e + vec2(0.0, -0.1 * r)], eye);
+        painter.line_segment([e + vec2(0.0, -0.1 * r), e + vec2(0.2 * r, 0.12 * r)], eye);
+    }
+    // Wide grin: a dark half-moon with a band of white teeth on top.
+    let mouth_c = c + vec2(0.0, 0.12 * r);
+    let (w, h) = (0.62 * r, 0.55 * r);
+    let half_moon = |shrink: f32| -> Vec<egui::Pos2> {
+        (0..=16)
+            .map(|i| {
+                let a = std::f32::consts::PI * i as f32 / 16.0;
+                mouth_c + vec2((w - shrink) * a.cos(), (h - shrink) * a.sin())
+            })
+            .collect()
+    };
+    painter.add(egui::Shape::convex_polygon(half_moon(0.0), brown, Stroke::NONE));
+    let teeth = Rect::from_min_max(mouth_c + vec2(-w + 0.12 * r, 0.04 * r), mouth_c + vec2(w - 0.12 * r, 0.24 * r));
+    painter.rect_filled(teeth, 1.0, Color32::WHITE);
 }
 
 /// A horizontal gradient with fully rounded ends.
