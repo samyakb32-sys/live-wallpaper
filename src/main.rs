@@ -8,6 +8,7 @@ mod fit;
 mod geometry;
 mod icon;
 mod player;
+mod splash;
 mod theme;
 mod thumbs;
 mod ui;

@@ -27,9 +27,13 @@ Resolution badlo, monitor lagao/hatao, ya Explorer restart ho, toh wallpaper apn
 
 ## Features
 
+- **Startup animation:** app khulte hi ek glass card aapke asli desktop ke upar tairta hai (window transparent hoti hai). Logo, naam aur progress bar aate hain, aur isi dauraan pichla wallpaper wapas lag jata hai. Click karke skip kar sakte ho, ya Settings → *Startup animation* se band kar sakte ho. Windows ke saath auto-start hone par yeh nahi chalta.
+
+  ![Startup](docs/splash.png)
+
 - **Library:** saare wallpapers thumbnail cards ke grid me dikhte hain (videos ka thumbnail mpv se banta hai). Click karte hi wallpaper lag jata hai. Right-click karne par *Set as wallpaper*, *Show in folder* aur *Remove from library* milte hain.
 - **Now playing bar:** neeche chal rahe wallpaper ka preview, Fill / Fit / Stretch, aur Pause / Stop.
-- **Settings:** scaling, *Start with Windows* toggle, video engine (mpv) ka status, aur *Clear library*.
+- **Settings:** scaling, *Start with Windows* toggle, *Startup animation* toggle, video engine (mpv) ka status, aur *Clear library*.
 - **Tray icon:** window band karne par app tray (ghadi ke paas) me chalta rehta hai. Right-click karne par Open, Pause / Resume, Stop aur Quit milte hain.
 - **Stop / Quit:** aapka normal Windows wallpaper wapas aa jata hai.
 - **Formats:** mp4, mkv, webm, mov, avi, wmv, gif, jpg, png, webp, bmp, avif aur aur bhi (mpv jo chala sake). Video bina awaaz ke loop hota hai, hardware decoding ke saath.
@@ -49,6 +53,7 @@ Windows ke alawa kisi OS par yeh sirf UI ka design preview chalata hai (screensh
 
 ```bash
 cargo run -- --preview --page library video.mp4 image.png
+cargo run -- --preview --splash --backdrop desktop.png   # startup animation
 ```
 
 Windows par `target\release\live-wallpaper.exe` ke saath [mpv](https://mpv.io/installation/) ka `mpv.exe` (Windows build, jaise [shinchiro/mpv-winbuild-cmake](https://github.com/shinchiro/mpv-winbuild-cmake/releases)) usi folder me rakho.
@@ -59,6 +64,7 @@ Windows par `target\release\live-wallpaper.exe` ke saath [mpv](https://mpv.io/in
 - `src/player.rs`: har window me `mpv.exe --wid=<window>` chalata hai. Fit mode ke hisaab se `--panscan` / `--keepaspect` set hota hai.
 - `src/engine.rs`: windows aur mpv processes ko manage karta hai, aur screen badalne par sab dobara bana deta hai.
 - `src/ui.rs` + `src/theme.rs`: dark, glassy interface (custom title bar, sidebar, library cards, now-playing bar).
+- `src/splash.rs`: startup animation (transparent window, glass card, progress jo asli startup kaam se juda hai).
 - `src/thumbs.rs`: library thumbnails, background thread me bante hain aur disk par cache hote hain.
 - `src/app.rs`: Windows window setup, tray icon, aur UI ko asli engine se jodta hai.
 

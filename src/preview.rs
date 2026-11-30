@@ -1,7 +1,11 @@
 //! Design preview for non-Windows machines: the real UI with a pretend backend.
 //! Used to check the design and take screenshots; it never touches the desktop.
 //!
-//! `live-wallpaper --preview [--page library|settings|about] [--screenshot out.png] [files…]`
+//! `live-wallpaper --preview [--page library|settings|about] [--splash] [--at SECONDS]
+//!  [--backdrop desktop.png] [--screenshot out.png] [files…]`
+//!
+//! `--backdrop` paints an image behind everything to stand in for the real desktop
+//! (a virtual X display has no compositor, so true transparency shows as black).
 
 use std::path::{Path, PathBuf};
 
@@ -9,7 +13,7 @@ use eframe::egui;
 
 use crate::config::Config;
 use crate::fit::FitMode;
-use crate::ui::{self, Backend, Page, PlayState, TITLE};
+use crate::ui::{self, Backend, Page, PlayState};
 
 #[derive(Default)]
 struct FakeBackend {
@@ -52,18 +56,43 @@ impl Backend for FakeBackend {
 struct PreviewApp {
     app: ui::App<FakeBackend>,
     screenshot: Option<PathBuf>,
+    shoot_at: Option<f64>,
+    backdrop: Option<egui::TextureHandle>,
     frames: u32,
+    requested: bool,
 }
 
 impl eframe::App for PreviewApp {
+    fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
+        self.app.clear_color()
+    }
+
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        if let Some(tex) = &self.backdrop {
+            let screen = ctx.screen_rect();
+            // Cover the window like a desktop wallpaper would, anchored to the centre.
+            let size = tex.size_vec2();
+            let scale = (screen.width() / size.x).max(screen.height() / size.y);
+            let rect = egui::Rect::from_center_size(screen.center(), size * scale);
+            ctx.layer_painter(egui::LayerId::background()).image(
+                tex.id(),
+                rect,
+                egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+                egui::Color32::WHITE,
+            );
+        }
         self.app.ui(ctx);
         let Some(out) = self.screenshot.clone() else {
             return;
         };
         self.frames += 1;
         ctx.request_repaint();
-        if self.frames == 90 {
+        let due = match self.shoot_at {
+            Some(at) => ctx.input(|i| i.time) >= at,
+            None => self.frames >= 90,
+        };
+        if due && !self.requested {
+            self.requested = true;
             ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot);
         }
         let shot = ctx.input(|i| {
@@ -86,6 +115,9 @@ impl eframe::App for PreviewApp {
 pub fn run() -> eframe::Result<()> {
     let mut page = Page::Library;
     let mut screenshot = None;
+    let mut shoot_at = None;
+    let mut splash = false;
+    let mut backdrop: Option<PathBuf> = None;
     let mut files = Vec::new();
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
@@ -99,6 +131,9 @@ pub fn run() -> eframe::Result<()> {
                 }
             }
             "--screenshot" => screenshot = args.next().map(PathBuf::from),
+            "--splash" => splash = true,
+            "--at" => shoot_at = args.next().and_then(|v| v.parse().ok()),
+            "--backdrop" => backdrop = args.next().map(PathBuf::from),
             f => files.push(PathBuf::from(f)),
         }
     }
@@ -113,20 +148,26 @@ pub fn run() -> eframe::Result<()> {
     }
 
     let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_title(TITLE)
-            .with_inner_size([980.0, 640.0])
-            .with_resizable(false)
-            .with_decorations(false),
+        viewport: ui::initial_viewport(splash),
+        centered: true,
         ..Default::default()
     };
     eframe::run_native(
-        TITLE,
+        ui::TITLE,
         options,
         Box::new(move |cc| {
-            let mut app = ui::App::new(&cc.egui_ctx, config, FakeBackend::default(), false);
+            let mut app = ui::App::new(&cc.egui_ctx, config, FakeBackend::default(), false, splash);
             app.page = page;
-            Ok(Box::new(PreviewApp { app, screenshot, frames: 0 }))
+            let backdrop = backdrop.and_then(|p| image::open(p).ok()).map(|img| {
+                let rgba = img.to_rgba8();
+                let size = [rgba.width() as usize, rgba.height() as usize];
+                cc.egui_ctx.load_texture(
+                    "backdrop",
+                    egui::ColorImage::from_rgba_unmultiplied(size, rgba.as_raw()),
+                    egui::TextureOptions::LINEAR,
+                )
+            });
+            Ok(Box::new(PreviewApp { app, screenshot, shoot_at, backdrop, frames: 0, requested: false }))
         }),
     )
 }

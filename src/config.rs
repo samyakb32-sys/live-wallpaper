@@ -17,6 +17,8 @@ pub struct Config {
     /// Whether the live wallpaper was running when the app last changed state.
     pub active: bool,
     pub autostart: bool,
+    /// Turn off the startup animation.
+    pub skip_splash: bool,
 }
 
 pub fn config_file() -> Option<PathBuf> {
@@ -99,6 +101,7 @@ mod tests {
             fit: FitMode::Fit,
             active: true,
             autostart: true,
+            skip_splash: true,
         };
         assert_eq!(Config::from_json(&c.to_json()), c);
     }

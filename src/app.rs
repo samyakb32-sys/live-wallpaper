@@ -57,17 +57,15 @@ pub fn run() -> eframe::Result<()> {
     }
 
     let size = 64;
+    let background = args.background;
+    let with_splash = ui::App::<WinBackend>::wants_splash(&config, background);
     let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_title(TITLE)
-            .with_inner_size([980.0, 640.0])
-            .with_resizable(false)
-            .with_decorations(false)
-            .with_visible(!args.background)
+        viewport: ui::initial_viewport(with_splash)
+            .with_visible(!background)
             .with_icon(Arc::new(egui::IconData { rgba: icon::rgba(size), width: size, height: size })),
+        centered: true,
         ..Default::default()
     };
-    let background = args.background;
     eframe::run_native(
         TITLE,
         options,
@@ -76,9 +74,12 @@ pub fn run() -> eframe::Result<()> {
                 Ok(RawWindowHandle::Win32(h)) => h.hwnd.get(),
                 _ => 0,
             };
-            round_corners(hwnd);
+            if !with_splash {
+                round_corners(hwnd);
+            }
             install_tray(hwnd, cc.egui_ctx.clone());
-            Ok(Box::new(WinApp(ui::App::new(&cc.egui_ctx, config, WinBackend { hwnd }, background))))
+            let backend = WinBackend { hwnd };
+            Ok(Box::new(WinApp(ui::App::new(&cc.egui_ctx, config, backend, background, with_splash))))
         }),
     )
 }
@@ -91,7 +92,7 @@ impl eframe::App for WinApp {
     }
 
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
-        [0.043, 0.043, 0.07, 1.0]
+        self.0.clear_color()
     }
 }
 
@@ -136,6 +137,10 @@ impl Backend for WinBackend {
 
     fn show_window(&mut self) {
         desktop::show_window(self.hwnd);
+    }
+
+    fn splash_done(&mut self) {
+        round_corners(self.hwnd);
     }
 
     fn reveal(&mut self, path: &Path) {

@@ -13,11 +13,13 @@ use crate::config::Config;
 use crate::fit::FitMode;
 use crate::icon;
 use crate::player;
+use crate::splash::{self, Splash};
 use crate::theme::{self, ACCENT, ACCENT_2, BG, BORDER, DANGER, MUTED, SUCCESS, SURFACE, SURFACE_2, TEXT, WARNING};
 use crate::thumbs::Thumbs;
 
 pub const TITLE: &str = "Live Wallpaper";
 pub const TAGLINE: &str = "Your desktop, alive.";
+pub const MAIN_SIZE: [f32; 2] = [980.0, 640.0];
 
 const TITLE_BAR_H: f32 = 44.0;
 const SIDEBAR_W: f32 = 212.0;
@@ -42,6 +44,8 @@ pub trait Backend {
     fn hide_to_tray(&mut self) -> bool;
     fn show_window(&mut self);
     fn reveal(&mut self, path: &Path);
+    /// The startup animation finished and the window became the main window.
+    fn splash_done(&mut self) {}
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -65,6 +69,7 @@ pub struct App<B: Backend> {
     pub page: Page,
     toast: Option<Toast>,
     mpv_found: bool,
+    splash: Option<Splash>,
 }
 
 enum CardAction {
@@ -75,7 +80,9 @@ enum CardAction {
 }
 
 impl<B: Backend> App<B> {
-    pub fn new(ctx: &egui::Context, config: Config, backend: B, start_hidden: bool) -> Self {
+    /// `with_splash`: the window starts small and transparent and plays the startup
+    /// animation first (see [`splash_window`]).
+    pub fn new(ctx: &egui::Context, config: Config, backend: B, start_hidden: bool, with_splash: bool) -> Self {
         theme::apply(ctx);
         let size = 96;
         let logo = ctx.load_texture(
@@ -91,16 +98,58 @@ impl<B: Backend> App<B> {
             page: Page::Library,
             toast: None,
             mpv_found: player::find_mpv().is_some(),
+            splash: with_splash.then(Splash::new),
         };
-        if app.config.active {
-            if let Some(path) = app.config.path.clone() {
-                app.set_wallpaper(ctx, path);
-                if start_hidden && app.toast.as_ref().is_some_and(|t| t.error) {
-                    app.backend.show_window();
-                }
+        // With the splash, the saved wallpaper is restored when its progress bar gets there.
+        if !with_splash {
+            app.restore_saved(ctx);
+            if start_hidden && app.toast.as_ref().is_some_and(|t| t.error) {
+                app.backend.show_window();
             }
         }
         app
+    }
+
+    /// Whether the app should open with the startup animation.
+    pub fn wants_splash(config: &Config, start_hidden: bool) -> bool {
+        !start_hidden && !config.skip_splash
+    }
+
+    /// Transparent while the splash floats over the desktop, solid afterwards.
+    pub fn clear_color(&self) -> [f32; 4] {
+        if self.splash.is_some() {
+            [0.0, 0.0, 0.0, 0.0]
+        } else {
+            egui::Rgba::from(BG).to_array()
+        }
+    }
+
+    fn restore_saved(&mut self, ctx: &egui::Context) {
+        if !self.config.active {
+            return;
+        }
+        if let Some(path) = self.config.path.clone() {
+            self.set_wallpaper(ctx, path.clone());
+            if self.backend.state().running {
+                self.notify(ctx, format!("Welcome back. {} is playing behind your icons.", file_name(&path)), false);
+            }
+        }
+    }
+
+    /// Grow from the splash card into the main window, keeping the same centre.
+    fn enter_main(&mut self, ctx: &egui::Context) {
+        let center = ctx.input(|i| i.viewport().outer_rect).map(|r| r.center());
+        let size = vec2(MAIN_SIZE[0], MAIN_SIZE[1]);
+        ctx.send_viewport_cmd(ViewportCommand::InnerSize(size));
+        if let Some(c) = center {
+            ctx.send_viewport_cmd(ViewportCommand::OuterPosition(c - size / 2.0));
+        }
+        self.backend.splash_done();
+        // Restart the toast timer so the welcome message is seen in the main window.
+        let now = ctx.input(|i| i.time);
+        if let Some(t) = &mut self.toast {
+            t.since = now;
+        }
     }
 
     fn notify(&mut self, ctx: &egui::Context, text: impl Into<String>, error: bool) {
@@ -172,6 +221,17 @@ impl<B: Backend> App<B> {
     // ----- frame -----------------------------------------------------------------
 
     pub fn ui(&mut self, ctx: &egui::Context) {
+        if let Some(splash) = &mut self.splash {
+            match splash.show(ctx, &self.logo) {
+                splash::Event::Running => {}
+                splash::Event::Attach => self.restore_saved(ctx),
+                splash::Event::Finished => {
+                    self.splash = None;
+                    self.enter_main(ctx);
+                }
+            }
+            return;
+        }
         if ctx.input(|i| i.viewport().close_requested()) && self.backend.hide_to_tray() {
             ctx.send_viewport_cmd(ViewportCommand::CancelClose);
         }
@@ -544,6 +604,13 @@ impl<B: Backend> App<B> {
                     }
                 },
             );
+            setting_row(ui, "Startup animation", "Play the intro animation when the app opens.", |ui| {
+                let mut on = !self.config.skip_splash;
+                if theme::toggle(ui, &mut on).changed() {
+                    self.config.skip_splash = !on;
+                    self.save(&ctx);
+                }
+            });
             let (title, desc, ok) = if self.mpv_found {
                 ("Video engine: ready", "mpv was found. Videos play with hardware decoding.", true)
             } else {
@@ -691,4 +758,15 @@ fn file_name(path: &Path) -> String {
 
 fn file_stem(path: &Path) -> String {
     path.file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| file_name(path))
+}
+
+/// Initial window settings: a small transparent window for the splash, or the main window.
+pub fn initial_viewport(with_splash: bool) -> egui::ViewportBuilder {
+    let size = if with_splash { splash::WINDOW_SIZE } else { MAIN_SIZE };
+    egui::ViewportBuilder::default()
+        .with_title(TITLE)
+        .with_inner_size(size)
+        .with_resizable(false)
+        .with_decorations(false)
+        .with_transparent(with_splash)
 }
