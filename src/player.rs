@@ -1,7 +1,7 @@
 //! Runs `mpv.exe` inside one of our wallpaper windows.
 
 use std::ffi::OsString;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use crate::fit::FitMode;
 
@@ -51,6 +51,54 @@ pub fn mpv_args(path: &Path, fit: FitMode, wid: isize, ipc_name: &str) -> Vec<Os
     args
 }
 
+/// mpv options that save a single frame of `path` as a PNG into `out_dir`.
+pub fn thumbnail_args(path: &Path, out_dir: &Path) -> Vec<OsString> {
+    let mut args: Vec<OsString> = [
+        "--no-config",
+        "--no-audio",
+        "--hwdec=no",
+        "--start=15%",
+        "--frames=1",
+        "--vo=image",
+        "--vo-image-format=png",
+        "--really-quiet",
+        "--terminal=no",
+    ]
+    .iter()
+    .map(OsString::from)
+    .collect();
+    let mut outdir = OsString::from("--vo-image-outdir=");
+    outdir.push(out_dir.as_os_str());
+    args.push(outdir);
+    args.push("--".into());
+    args.push(path.as_os_str().to_owned());
+    args
+}
+
+/// Find the mpv executable: next to our exe, in an `mpv` sub-folder, or on PATH.
+pub fn find_mpv() -> Option<PathBuf> {
+    let name = format!("mpv{}", std::env::consts::EXE_SUFFIX);
+    let mut dirs: Vec<PathBuf> = Vec::new();
+    if let Some(dir) = std::env::current_exe().ok().and_then(|p| p.parent().map(Path::to_owned)) {
+        dirs.push(dir.join("mpv"));
+        dirs.insert(0, dir);
+    }
+    if let Some(path) = std::env::var_os("PATH") {
+        dirs.extend(std::env::split_paths(&path));
+    }
+    dirs.into_iter().map(|d| d.join(&name)).find(|p| p.is_file())
+}
+
+/// Hide the console window of a helper process on Windows.
+pub fn no_window(cmd: &mut std::process::Command) -> &mut std::process::Command {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+    cmd
+}
+
 #[cfg(windows)]
 pub use self::win::Player;
 
@@ -58,8 +106,7 @@ pub use self::win::Player;
 mod win {
     use std::io::Write;
     use std::os::windows::io::AsRawHandle;
-    use std::os::windows::process::CommandExt;
-    use std::path::{Path, PathBuf};
+    use std::path::Path;
     use std::process::{Child, Command, Stdio};
     use std::sync::OnceLock;
 
@@ -73,8 +120,6 @@ mod win {
 
     use crate::fit::FitMode;
 
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-
     pub struct Player {
         child: Child,
         pipe: String,
@@ -83,22 +128,16 @@ mod win {
     impl Player {
         pub fn spawn(path: &Path, fit: FitMode, wid: isize, index: usize) -> Result<Self, String> {
             let pipe = format!(r"\\.\pipe\live-wallpaper-{}-{}", std::process::id(), index);
-            let mpv = find_mpv();
-            let child = Command::new(&mpv)
+            let mpv = super::find_mpv().ok_or(
+                "mpv.exe was not found. Keep mpv.exe in the same folder as live-wallpaper.exe.",
+            )?;
+            let child = super::no_window(&mut Command::new(&mpv))
                 .args(super::mpv_args(path, fit, wid, &pipe))
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
                 .stderr(Stdio::null())
-                .creation_flags(CREATE_NO_WINDOW)
                 .spawn()
-                .map_err(|e| {
-                    if e.kind() == std::io::ErrorKind::NotFound {
-                        "mpv.exe nahi mila. mpv.exe ko live-wallpaper.exe wale folder me rakho."
-                            .to_string()
-                    } else {
-                        format!("mpv start nahi hua ({}): {e}", mpv.display())
-                    }
-                })?;
+                .map_err(|e| format!("Could not start mpv ({}): {e}", mpv.display()))?;
             kill_with_us(&child);
             Ok(Player { child, pipe })
         }
@@ -119,18 +158,6 @@ mod win {
             let _ = self.child.kill();
             let _ = self.child.wait();
         }
-    }
-
-    /// mpv.exe next to our exe (or in an `mpv` sub-folder), otherwise whatever is on PATH.
-    fn find_mpv() -> PathBuf {
-        if let Some(dir) = std::env::current_exe().ok().and_then(|p| p.parent().map(Path::to_owned)) {
-            for candidate in [dir.join("mpv.exe"), dir.join("mpv").join("mpv.exe")] {
-                if candidate.is_file() {
-                    return candidate;
-                }
-            }
-        }
-        PathBuf::from("mpv.exe")
     }
 
     /// Put mpv in a job object that is killed when our process ends, so a crash
@@ -186,6 +213,15 @@ mod tests {
         assert!(!s.iter().any(|x| x.starts_with("--image-display-duration")));
         // The file comes last, after `--`, so names starting with '-' are safe.
         assert_eq!(&s[s.len() - 2..], &["--".to_string(), "rain.mp4".to_string()]);
+    }
+
+    #[test]
+    fn thumbnail_args_write_one_png() {
+        let a = thumbnail_args(Path::new("v.mp4"), Path::new("/tmp/out"));
+        let s: Vec<String> = a.iter().map(|o| o.to_string_lossy().into_owned()).collect();
+        assert!(s.contains(&"--frames=1".to_string()));
+        assert!(s.contains(&"--vo-image-outdir=/tmp/out".to_string()));
+        assert_eq!(s.last().unwrap(), "v.mp4");
     }
 
     #[test]

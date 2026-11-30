@@ -36,11 +36,11 @@ impl Engine {
 
     pub fn apply(&mut self, path: &Path, fit: FitMode) -> Result<(), String> {
         if !path.is_file() {
-            return Err(format!("File nahi mili: {}", path.display()));
+            return Err(format!("File not found: {}", path.display()));
         }
         self.teardown();
         desktop::init()?;
-        let parent = desktop::find_parent().ok_or("Desktop window nahi mili (Explorer chal raha hai?)")?;
+        let parent = desktop::find_parent().ok_or("Could not find the desktop window. Is Explorer running?")?;
         let origin = desktop::window_origin(parent.hwnd);
 
         for (i, monitor) in desktop::monitors().into_iter().enumerate() {
@@ -60,7 +60,7 @@ impl Engine {
         if self.hosts.iter_mut().any(|h| h.player.exited().is_some()) {
             self.teardown();
             desktop::restore_static_wallpaper();
-            return Err("Yeh file chal nahi payi (format support nahi hai ya file kharab hai).".into());
+            return Err("This file could not be played. The format may be unsupported or the file may be damaged.".into());
         }
 
         self.current = Some((path.to_owned(), fit));

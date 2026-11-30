@@ -202,7 +202,7 @@ pub fn create_host(parent: &Parent, r: Rect) -> Result<HWND, String> {
             hinst,
             None,
         )
-        .map_err(|e| format!("Wallpaper window nahi bana: {e}"))?;
+        .map_err(|e| format!("Could not create the wallpaper window: {e}"))?;
 
         if let Some((defview, workerw)) = parent.raised_desktop {
             let _ = SetLayeredWindowAttributes(hwnd, COLORREF(0), 255, LWA_ALPHA);

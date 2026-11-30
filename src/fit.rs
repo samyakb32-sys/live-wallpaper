@@ -18,9 +18,17 @@ impl FitMode {
 
     pub fn label(self) -> &'static str {
         match self {
-            FitMode::Fill => "Fill (poori screen, extra kinare crop)",
-            FitMode::Fit => "Fit (poora video, kaali patti ho sakti hai)",
-            FitMode::Stretch => "Stretch (kheench ke fit)",
+            FitMode::Fill => "Fill",
+            FitMode::Fit => "Fit",
+            FitMode::Stretch => "Stretch",
+        }
+    }
+
+    pub fn description(self) -> &'static str {
+        match self {
+            FitMode::Fill => "Covers the whole screen and crops the edges. No black bars.",
+            FitMode::Fit => "Shows the whole wallpaper. May add black bars.",
+            FitMode::Stretch => "Stretches to the exact screen size. May distort.",
         }
     }
 

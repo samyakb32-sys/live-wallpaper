@@ -4,12 +4,14 @@ Ek chhota sa Rust app jo aapke desktop par **live wallpaper** lagata hai: chalta
 
 A tiny Rust app that sets a looping video or a still image as your Windows desktop wallpaper, automatically fitted to every screen.
 
+![Library](docs/library.png)
+
 ## Download aur chalana
 
 1. GitHub par is repo ka **Actions** tab kholo, sabse naya green build chuno, aur neeche se **LiveWallpaper-windows-x64** download karo. (Agar `v…` tag wali Release bani hai, toh wahan se zip lo.)
 2. Zip ko kisi folder me unzip karo. Usme `live-wallpaper.exe` aur `mpv.exe` dono hone chahiye. **Dono ek hi folder me rakho.**
 3. `live-wallpaper.exe` chalao.
-4. **"Video / Image chuno…"** dabao aur file chuno. Wallpaper turant lag jayega.
+4. **+ Add wallpaper** dabao aur ek ya zyada files chuno. Library me kisi bhi card par click karo, wallpaper turant lag jayega.
 
 Windows SmartScreen "unknown publisher" bole toh **More info → Run anyway** dabao (app signed nahi hai).
 
@@ -23,13 +25,17 @@ Windows SmartScreen "unknown publisher" bole toh **More info → Run anyway** da
 
 Resolution badlo, monitor lagao/hatao, ya Explorer restart ho, toh wallpaper apne aap dobara fit ho jata hai.
 
-## Aur features
+## Features
 
+- **Library:** saare wallpapers thumbnail cards ke grid me dikhte hain (videos ka thumbnail mpv se banta hai). Click karte hi wallpaper lag jata hai. Right-click karne par *Set as wallpaper*, *Show in folder* aur *Remove from library* milte hain.
+- **Now playing bar:** neeche chal rahe wallpaper ka preview, Fill / Fit / Stretch, aur Pause / Stop.
+- **Settings:** scaling, *Start with Windows* toggle, video engine (mpv) ka status, aur *Clear library*.
 - **Tray icon:** window band karne par app tray (ghadi ke paas) me chalta rehta hai. Right-click karne par Open, Pause / Resume, Stop aur Quit milte hain.
 - **Stop / Quit:** aapka normal Windows wallpaper wapas aa jata hai.
-- **Windows ke saath start karo:** checkbox lagao, toh login par app chupchaap tray me shuru hoga aur pichla wallpaper laga dega.
-- **Formats:** mp4, mkv, webm, mov, avi, wmv, gif, jpg, png, webp, bmp, avif aur aur bhi (mpv jo chala sake). Video bina awaaz ke loop hota hai, hardware decoding ke saath, taaki CPU kam lage.
+- **Formats:** mp4, mkv, webm, mov, avi, wmv, gif, jpg, png, webp, bmp, avif aur aur bhi (mpv jo chala sake). Video bina awaaz ke loop hota hai, hardware decoding ke saath.
 - Command line: `live-wallpaper.exe "C:\Videos\rain.mp4"` seedha woh file laga deta hai.
+
+![Settings](docs/settings.png)
 
 Settings yahan save hoti hain: `%APPDATA%\live-wallpaper\config.json`.
 
@@ -39,13 +45,21 @@ Settings yahan save hoti hain: `%APPDATA%\live-wallpaper\config.json`.
 cargo build --release
 ```
 
-Phir `target\release\live-wallpaper.exe` ke saath [mpv](https://mpv.io/installation/) ka `mpv.exe` (Windows build, jaise [shinchiro/mpv-winbuild-cmake](https://github.com/shinchiro/mpv-winbuild-cmake/releases)) usi folder me rakho.
+Windows ke alawa kisi OS par yeh sirf UI ka design preview chalata hai (screenshots ke liye):
+
+```bash
+cargo run -- --preview --page library video.mp4 image.png
+```
+
+Windows par `target\release\live-wallpaper.exe` ke saath [mpv](https://mpv.io/installation/) ka `mpv.exe` (Windows build, jaise [shinchiro/mpv-winbuild-cmake](https://github.com/shinchiro/mpv-winbuild-cmake/releases)) usi folder me rakho.
 
 ## Kaise kaam karta hai
 
 - `src/desktop.rs`: Explorer ko `0x052C` message bhej kar icons ke peeche wali `WorkerW` window banwata hai, aur har monitor ke liye ek kaali child window usme lagata hai. Windows 11 24H2 ke naye layout (jisme WorkerW, `Progman` ke andar hota hai) ko bhi handle karta hai.
 - `src/player.rs`: har window me `mpv.exe --wid=<window>` chalata hai. Fit mode ke hisaab se `--panscan` / `--keepaspect` set hota hai.
 - `src/engine.rs`: windows aur mpv processes ko manage karta hai, aur screen badalne par sab dobara bana deta hai.
-- `src/app.rs`: egui wali chhoti window aur tray icon.
+- `src/ui.rs` + `src/theme.rs`: dark, glassy interface (custom title bar, sidebar, library cards, now-playing bar).
+- `src/thumbs.rs`: library thumbnails, background thread me bante hain aur disk par cache hote hain.
+- `src/app.rs`: Windows window setup, tray icon, aur UI ko asli engine se jodta hai.
 
 mpv apne license (GPLv2+/LGPL) ke saath alag program ke roop me bundle hota hai.

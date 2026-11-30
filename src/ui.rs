@@ -1,0 +1,694 @@
+//! The app window: custom title bar, sidebar, wallpaper library, now-playing bar,
+//! settings and about pages. Platform work goes through [`Backend`].
+
+use std::path::{Path, PathBuf};
+
+use eframe::egui::{
+    self, pos2, text::LayoutJob, vec2, Align, Align2, Color32, FontId, Frame, Image, Layout,
+    Margin, Rect, RichText, Rounding, ScrollArea, Sense, Stroke, TextFormat, TextureHandle,
+    TextureOptions, ViewportCommand,
+};
+
+use crate::config::Config;
+use crate::fit::FitMode;
+use crate::icon;
+use crate::player;
+use crate::theme::{self, ACCENT, ACCENT_2, BG, BORDER, DANGER, MUTED, SUCCESS, SURFACE, SURFACE_2, TEXT, WARNING};
+use crate::thumbs::Thumbs;
+
+pub const TITLE: &str = "Live Wallpaper";
+pub const TAGLINE: &str = "Your desktop, alive.";
+
+const TITLE_BAR_H: f32 = 44.0;
+const SIDEBAR_W: f32 = 212.0;
+const CARD_W: f32 = 210.0;
+const CARD_GAP: f32 = 16.0;
+
+#[derive(Clone, Copy)]
+pub struct PlayState {
+    pub running: bool,
+    pub paused: bool,
+}
+
+/// Everything the UI needs from the operating system.
+pub trait Backend {
+    fn apply(&mut self, path: &Path, fit: FitMode) -> Result<(), String>;
+    fn stop(&mut self);
+    fn set_paused(&mut self, paused: bool);
+    fn state(&self) -> PlayState;
+    fn pick_files(&mut self) -> Vec<PathBuf>;
+    fn set_autostart(&mut self, on: bool) -> Result<(), String>;
+    /// Called when the window is closed. Return true if the app keeps running in the tray.
+    fn hide_to_tray(&mut self) -> bool;
+    fn show_window(&mut self);
+    fn reveal(&mut self, path: &Path);
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Page {
+    Library,
+    Settings,
+    About,
+}
+
+struct Toast {
+    text: String,
+    error: bool,
+    since: f64,
+}
+
+pub struct App<B: Backend> {
+    pub backend: B,
+    config: Config,
+    thumbs: Thumbs,
+    logo: TextureHandle,
+    pub page: Page,
+    toast: Option<Toast>,
+    mpv_found: bool,
+}
+
+enum CardAction {
+    None,
+    Set,
+    Reveal,
+    Remove,
+}
+
+impl<B: Backend> App<B> {
+    pub fn new(ctx: &egui::Context, config: Config, backend: B, start_hidden: bool) -> Self {
+        theme::apply(ctx);
+        let size = 96;
+        let logo = ctx.load_texture(
+            "logo",
+            egui::ColorImage::from_rgba_unmultiplied([size, size], &icon::rgba(size as u32)),
+            TextureOptions::LINEAR,
+        );
+        let mut app = App {
+            backend,
+            config,
+            thumbs: Thumbs::new(ctx.clone()),
+            logo,
+            page: Page::Library,
+            toast: None,
+            mpv_found: player::find_mpv().is_some(),
+        };
+        if app.config.active {
+            if let Some(path) = app.config.path.clone() {
+                app.set_wallpaper(ctx, path);
+                if start_hidden && app.toast.as_ref().is_some_and(|t| t.error) {
+                    app.backend.show_window();
+                }
+            }
+        }
+        app
+    }
+
+    fn notify(&mut self, ctx: &egui::Context, text: impl Into<String>, error: bool) {
+        self.toast = Some(Toast { text: text.into(), error, since: ctx.input(|i| i.time) });
+    }
+
+    fn save(&mut self, ctx: &egui::Context) {
+        if let Err(e) = self.config.save() {
+            self.notify(ctx, format!("Could not save settings: {e}"), true);
+        }
+    }
+
+    fn set_wallpaper(&mut self, ctx: &egui::Context, path: PathBuf) {
+        self.config.add_to_library(path.clone());
+        self.config.path = Some(path.clone());
+        match self.backend.apply(&path, self.config.fit) {
+            Ok(()) => {
+                self.config.active = true;
+                self.notify(ctx, format!("Wallpaper set: {}", file_name(&path)), false);
+            }
+            Err(e) => {
+                self.config.active = false;
+                self.notify(ctx, e, true);
+            }
+        }
+        self.save(ctx);
+    }
+
+    fn stop(&mut self, ctx: &egui::Context) {
+        self.backend.stop();
+        self.config.active = false;
+        self.notify(ctx, "Live wallpaper stopped. Your normal wallpaper is back.", false);
+        self.save(ctx);
+    }
+
+    fn set_fit(&mut self, ctx: &egui::Context, fit: FitMode) {
+        self.config.fit = fit;
+        match (self.backend.state().running, self.config.path.clone()) {
+            (true, Some(path)) => self.set_wallpaper(ctx, path),
+            _ => self.save(ctx),
+        }
+    }
+
+    fn add_files(&mut self, ctx: &egui::Context) {
+        let files = self.backend.pick_files();
+        let Some(first) = files.first().cloned() else {
+            return;
+        };
+        for f in files.iter().rev() {
+            self.config.add_to_library(f.clone());
+        }
+        // Adding a single file usually means "use this one now".
+        if files.len() == 1 {
+            self.set_wallpaper(ctx, first);
+        } else {
+            self.notify(ctx, format!("Added {} wallpapers to your library.", files.len()), false);
+            self.save(ctx);
+        }
+    }
+
+    fn close(&mut self, ctx: &egui::Context) {
+        if self.backend.hide_to_tray() {
+            ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+        } else {
+            ctx.send_viewport_cmd(ViewportCommand::Close);
+        }
+    }
+
+    // ----- frame -----------------------------------------------------------------
+
+    pub fn ui(&mut self, ctx: &egui::Context) {
+        if ctx.input(|i| i.viewport().close_requested()) && self.backend.hide_to_tray() {
+            ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+        }
+        let state = self.backend.state();
+        // The tray menu can stop the wallpaper behind our back; keep settings in sync.
+        self.config.active = state.running;
+
+        self.background(ctx);
+        self.title_bar(ctx);
+        self.sidebar(ctx, state);
+        self.now_playing(ctx, state);
+        egui::CentralPanel::default()
+            .frame(Frame::none().inner_margin(Margin { left: 28.0, right: 20.0, top: 20.0, bottom: 8.0 }))
+            .show(ctx, |ui| match self.page {
+                Page::Library => self.library(ui, state),
+                Page::Settings => self.settings(ui),
+                Page::About => self.about(ui),
+            });
+        self.toast(ctx);
+    }
+
+    fn background(&self, ctx: &egui::Context) {
+        let painter = ctx.layer_painter(egui::LayerId::background());
+        let screen = ctx.screen_rect();
+        painter.rect_filled(screen, Rounding::ZERO, BG);
+        theme::glow(&painter, pos2(screen.left() + 120.0, screen.top() + 20.0), 520.0, theme::with_alpha(ACCENT, 70));
+        theme::glow(&painter, pos2(screen.right() - 60.0, screen.bottom() - 40.0), 480.0, theme::with_alpha(ACCENT_2, 60));
+        // Thin accent line along the top edge.
+        theme::gradient_rect(
+            &painter,
+            Rect::from_min_size(screen.min, vec2(screen.width(), 2.0)),
+            ACCENT,
+            ACCENT_2,
+        );
+        painter.rect_stroke(screen.shrink(0.5), Rounding::ZERO, Stroke::new(1.0_f32, BORDER));
+    }
+
+    fn title_bar(&mut self, ctx: &egui::Context) {
+        egui::TopBottomPanel::top("title_bar")
+            .exact_height(TITLE_BAR_H)
+            .frame(Frame::none().inner_margin(Margin::symmetric(14.0, 0.0)))
+            .show_separator_line(false)
+            .show(ctx, |ui| {
+                let bar = ui.max_rect();
+                let drag = ui.interact(bar, ui.id().with("drag"), Sense::click_and_drag());
+                if drag.drag_started() {
+                    ctx.send_viewport_cmd(ViewportCommand::StartDrag);
+                }
+                ui.horizontal_centered(|ui| {
+                    ui.add(Image::new(&self.logo).fit_to_exact_size(vec2(20.0, 20.0)).rounding(5.0));
+                    ui.label(RichText::new(TITLE).strong().size(14.0));
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        ui.spacing_mut().item_spacing.x = 4.0;
+                        if title_button(ui, TitleIcon::Close, DANGER).on_hover_text("Close to tray").clicked() {
+                            self.close(ctx);
+                        }
+                        if title_button(ui, TitleIcon::Minimize, theme::SURFACE_3).on_hover_text("Minimize").clicked() {
+                            ctx.send_viewport_cmd(ViewportCommand::Minimized(true));
+                        }
+                    });
+                });
+            });
+    }
+
+    fn sidebar(&mut self, ctx: &egui::Context, state: PlayState) {
+        egui::SidePanel::left("sidebar")
+            .exact_width(SIDEBAR_W)
+            .resizable(false)
+            .show_separator_line(false)
+            .frame(Frame::none().inner_margin(Margin { left: 14.0, right: 6.0, top: 12.0, bottom: 16.0 }))
+            .show(ctx, |ui| {
+                for (page, icon, label) in [
+                    (Page::Library, "🖼", "Library"),
+                    (Page::Settings, "⚙", "Settings"),
+                    (Page::About, "ℹ", "About"),
+                ] {
+                    if nav_item(ui, icon, label, self.page == page).clicked() {
+                        self.page = page;
+                    }
+                }
+
+                ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
+                    let (dot, text) = match (state.running, state.paused) {
+                        (true, false) => (SUCCESS, "Running"),
+                        (true, true) => (WARNING, "Paused"),
+                        _ => (MUTED, "Stopped"),
+                    };
+                    Frame::none()
+                        .fill(theme::with_alpha(SURFACE, 220))
+                        .rounding(12.0)
+                        .stroke(Stroke::new(1.0_f32, BORDER))
+                        .inner_margin(Margin::symmetric(12.0, 10.0))
+                        .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.horizontal(|ui| {
+                                let (r, _) = ui.allocate_exact_size(vec2(8.0, 8.0), Sense::hover());
+                                ui.painter().circle_filled(r.center(), 4.0, dot);
+                                ui.label(RichText::new(text).color(TEXT).size(13.0));
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    ui.label(RichText::new(self.config.fit.label()).color(MUTED).size(12.0));
+                                });
+                            });
+                        });
+                });
+            });
+    }
+
+    fn now_playing(&mut self, ctx: &egui::Context, state: PlayState) {
+        egui::TopBottomPanel::bottom("now_playing")
+            .exact_height(92.0)
+            .show_separator_line(false)
+            .frame(Frame::none().inner_margin(Margin { left: 20.0, right: 20.0, top: 4.0, bottom: 16.0 }))
+            .show(ctx, |ui| {
+                Frame::none()
+                    .fill(theme::with_alpha(SURFACE, 235))
+                    .rounding(16.0)
+                    .stroke(Stroke::new(1.0_f32, BORDER))
+                    .inner_margin(Margin::symmetric(12.0, 10.0))
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.horizontal_centered(|ui| {
+                            let current = self.config.path.clone().filter(|_| state.running);
+                            let thumb_rect = ui.allocate_exact_size(vec2(96.0, 54.0), Sense::hover()).0;
+                            match &current {
+                                Some(p) => self.paint_thumb(ui, thumb_rect, p, 8.0),
+                                None => {
+                                    ui.painter().rect_filled(thumb_rect, 8.0, SURFACE_2);
+                                    ui.painter().text(thumb_rect.center(), Align2::CENTER_CENTER, "⏹", FontId::proportional(18.0), MUTED);
+                                }
+                            }
+                            ui.vertical(|ui| {
+                                ui.add_space(4.0);
+                                let label = match (state.running, state.paused) {
+                                    (true, false) => "NOW PLAYING",
+                                    (true, true) => "PAUSED",
+                                    _ => "NOTHING PLAYING",
+                                };
+                                ui.label(RichText::new(label).color(MUTED).size(11.0).strong());
+                                let name = current.as_deref().map(file_name).unwrap_or_else(|| "Pick a wallpaper from your library".into());
+                                ui.add(egui::Label::new(RichText::new(name).color(TEXT).size(15.0).strong()).truncate());
+                            });
+
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                if state.running {
+                                    if ui.add(theme::ghost_button("⏹  Stop")).on_hover_text("Restore your normal wallpaper").clicked() {
+                                        self.stop(ctx);
+                                    }
+                                    let (icon, tip) = if state.paused { ("▶  Resume", "Resume") } else { ("⏸  Pause", "Pause") };
+                                    if ui.add(theme::primary_button(icon)).on_hover_text(tip).clicked() {
+                                        self.backend.set_paused(!state.paused);
+                                    }
+                                } else if let Some(path) = self.config.path.clone() {
+                                    if ui.add(theme::primary_button("▶  Play")).clicked() {
+                                        self.set_wallpaper(ctx, path);
+                                    }
+                                }
+                                ui.add_space(8.0);
+                                let mut fit = self.config.fit;
+                                if fit_selector(ui, &mut fit) {
+                                    self.set_fit(ctx, fit);
+                                }
+                            });
+                        });
+                    });
+            });
+    }
+
+    // ----- pages -----------------------------------------------------------------
+
+    fn page_header(&mut self, ui: &mut egui::Ui, title: &str, subtitle: &str, add_button: bool) {
+        ui.horizontal(|ui| {
+            ui.vertical(|ui| {
+                ui.label(RichText::new(title).size(26.0).strong().color(TEXT));
+                ui.label(RichText::new(subtitle).color(MUTED));
+            });
+            if add_button {
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if ui.add(theme::primary_button("+  Add wallpaper")).clicked() {
+                        let ctx = ui.ctx().clone();
+                        self.add_files(&ctx);
+                    }
+                });
+            }
+        });
+        ui.add_space(14.0);
+    }
+
+    fn library(&mut self, ui: &mut egui::Ui, state: PlayState) {
+        let count = self.config.library.len();
+        let subtitle = match count {
+            0 => "Add a video or an image to get started.".to_string(),
+            1 => "1 wallpaper  ·  Click to set it, right-click for more.".to_string(),
+            n => format!("{n} wallpapers  ·  Click one to set it, right-click for more."),
+        };
+        self.page_header(ui, "Library", &subtitle, true);
+
+        if count == 0 {
+            self.empty_library(ui);
+            return;
+        }
+
+        let columns = (((ui.available_width() + CARD_GAP) / (CARD_W + CARD_GAP)).floor() as usize).max(1);
+        let mut action: Option<(PathBuf, CardAction)> = None;
+        ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+            ui.add_space(4.0);
+            let items = self.config.library.clone();
+            for row in items.chunks(columns) {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = CARD_GAP;
+                    for path in row {
+                        let active = state.running && self.config.path.as_ref() == Some(path);
+                        match self.card(ui, path, active) {
+                            CardAction::None => {}
+                            a => action = Some((path.clone(), a)),
+                        }
+                    }
+                });
+                ui.add_space(CARD_GAP - 10.0);
+            }
+        });
+
+        let ctx = ui.ctx().clone();
+        match action {
+            Some((path, CardAction::Set)) => self.set_wallpaper(&ctx, path),
+            Some((path, CardAction::Reveal)) => self.backend.reveal(&path),
+            Some((path, CardAction::Remove)) => {
+                if state.running && self.config.path.as_ref() == Some(&path) {
+                    self.stop(&ctx);
+                }
+                self.config.remove_from_library(&path);
+                if self.config.path.as_ref() == Some(&path) {
+                    self.config.path = None;
+                }
+                self.save(&ctx);
+            }
+            _ => {}
+        }
+    }
+
+    fn card(&mut self, ui: &mut egui::Ui, path: &Path, active: bool) -> CardAction {
+        let thumb_w = CARD_W - 12.0;
+        let thumb_h = thumb_w * 9.0 / 16.0;
+        let size = vec2(CARD_W, 6.0 + thumb_h + 46.0);
+        let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
+        let hover = ui.ctx().animate_bool(resp.id.with("hover"), resp.hovered());
+        let rect = rect.translate(vec2(0.0, -3.0 * hover));
+        let painter = ui.painter();
+
+        let border = if active {
+            Stroke::new(2.0_f32, ACCENT)
+        } else {
+            Stroke::new(1.0_f32, theme::mix(BORDER, theme::with_alpha(ACCENT, 200), hover))
+        };
+        if hover > 0.0 || active {
+            let glow = theme::with_alpha(ACCENT, (40.0 * hover.max(active as u8 as f32)) as u8);
+            painter.rect_filled(rect.expand(3.0), 16.0, glow);
+        }
+        painter.rect(rect, 14.0, theme::mix(SURFACE, SURFACE_2, hover * 0.5), border);
+
+        let thumb_rect = Rect::from_min_size(rect.min + vec2(6.0, 6.0), vec2(thumb_w, thumb_h));
+        self.paint_thumb(ui, thumb_rect, path, 10.0);
+        let painter = ui.painter();
+
+        if hover > 0.0 && !active {
+            painter.rect_filled(thumb_rect, 10.0, Color32::from_black_alpha((110.0 * hover) as u8));
+            painter.text(
+                thumb_rect.center(),
+                Align2::CENTER_CENTER,
+                "▶  Set as wallpaper",
+                FontId::proportional(14.0),
+                theme::with_alpha(Color32::WHITE, (255.0 * hover) as u8),
+            );
+        }
+        if active {
+            theme::chip(painter, thumb_rect.min + vec2(8.0, 8.0), "ACTIVE", Color32::WHITE, theme::with_alpha(ACCENT, 230), Some(SUCCESS));
+        }
+
+        // Name (truncated) and type badge.
+        let kind = if player::is_image(path) { "IMAGE" } else { "VIDEO" };
+        let badge_w = 52.0;
+        let text_y = thumb_rect.bottom() + 12.0;
+        let mut job = LayoutJob::single_section(
+            file_stem(path),
+            TextFormat { font_id: FontId::proportional(14.0), color: TEXT, ..Default::default() },
+        );
+        job.wrap = egui::text::TextWrapping::truncate_at_width(CARD_W - 24.0 - badge_w);
+        let galley = ui.fonts(|f| f.layout_job(job));
+        painter.galley(pos2(rect.left() + 12.0, text_y), galley, TEXT);
+        theme::chip(painter, pos2(rect.right() - badge_w - 8.0, text_y + 1.0), kind, MUTED, SURFACE_2, None);
+
+        let resp = resp.on_hover_text(path.display().to_string());
+        let mut action = if resp.clicked() && !active { CardAction::Set } else { CardAction::None };
+        resp.context_menu(|ui| {
+            ui.set_min_width(190.0);
+            if ui.button("▶  Set as wallpaper").clicked() {
+                action = CardAction::Set;
+                ui.close_menu();
+            }
+            if ui.button("📂  Show in folder").clicked() {
+                action = CardAction::Reveal;
+                ui.close_menu();
+            }
+            ui.separator();
+            if ui.button(RichText::new("🗑  Remove from library").color(DANGER)).clicked() {
+                action = CardAction::Remove;
+                ui.close_menu();
+            }
+        });
+        action
+    }
+
+    fn paint_thumb(&mut self, ui: &egui::Ui, rect: Rect, path: &Path, rounding: f32) {
+        let ctx = ui.ctx().clone();
+        if let Some(tex) = self.thumbs.get(&ctx, path) {
+            Image::new(tex).rounding(rounding).paint_at(ui, rect);
+            return;
+        }
+        let painter = ui.painter();
+        theme::gradient_rect(painter, rect.shrink(rounding * 0.3), theme::with_alpha(ACCENT, 70), theme::with_alpha(ACCENT_2, 70));
+        painter.rect_stroke(rect, rounding, Stroke::new(1.0_f32, BORDER));
+        let (glyph, size) = if self.thumbs.is_loading(path) { ("⏳", 18.0) } else if player::is_image(path) { ("🖼", 24.0) } else { ("🎞", 24.0) };
+        painter.text(rect.center(), Align2::CENTER_CENTER, glyph, FontId::proportional(size), theme::with_alpha(TEXT, 200));
+    }
+
+    fn empty_library(&mut self, ui: &mut egui::Ui) {
+        let avail = ui.available_size();
+        let rect = Rect::from_min_size(ui.cursor().min, vec2(avail.x, (avail.y - 8.0).max(200.0)));
+        let painter = ui.painter();
+        painter.rect(rect, 18.0, theme::with_alpha(SURFACE, 160), Stroke::new(1.5_f32, theme::with_alpha(ACCENT, 90)));
+        ui.allocate_new_ui(egui::UiBuilder::new().max_rect(rect), |ui| {
+            ui.vertical_centered(|ui| {
+                ui.add_space(rect.height() / 2.0 - 110.0);
+                ui.add(Image::new(&self.logo).fit_to_exact_size(vec2(64.0, 64.0)).rounding(16.0));
+                ui.add_space(8.0);
+                ui.label(RichText::new("No wallpapers yet").size(20.0).strong());
+                ui.label(RichText::new("Add a video (MP4, MKV, WebM, GIF…) or an image.\nIt fits every screen automatically.").color(MUTED));
+                ui.add_space(8.0);
+                if ui.add(theme::primary_button("+  Add your first wallpaper")).clicked() {
+                    let ctx = ui.ctx().clone();
+                    self.add_files(&ctx);
+                }
+            });
+        });
+    }
+
+    fn settings(&mut self, ui: &mut egui::Ui) {
+        self.page_header(ui, "Settings", "Make it yours.", false);
+        let ctx = ui.ctx().clone();
+        ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+            setting_row(ui, "Scaling", self.config.fit.description(), |ui| {
+                let mut fit = self.config.fit;
+                if fit_selector(ui, &mut fit) {
+                    self.set_fit(&ctx, fit);
+                }
+            });
+            setting_row(
+                ui,
+                "Start with Windows",
+                "Launch quietly in the tray when you sign in and restore your wallpaper.",
+                |ui| {
+                    let mut on = self.config.autostart;
+                    if theme::toggle(ui, &mut on).changed() {
+                        match self.backend.set_autostart(on) {
+                            Ok(()) => {
+                                self.config.autostart = on;
+                                self.save(&ctx);
+                            }
+                            Err(e) => self.notify(&ctx, format!("Could not change startup setting: {e}"), true),
+                        }
+                    }
+                },
+            );
+            let (title, desc, ok) = if self.mpv_found {
+                ("Video engine: ready", "mpv was found. Videos play with hardware decoding.", true)
+            } else {
+                ("Video engine: missing", "mpv.exe was not found. Keep it in the same folder as live-wallpaper.exe.", false)
+            };
+            setting_row(ui, title, desc, |ui| {
+                let (color, text) = if ok { (SUCCESS, "Ready") } else { (DANGER, "Missing") };
+                theme::status(ui, color, text);
+            });
+            setting_row(ui, "Library", "Remove every wallpaper from the library. Your files are not deleted.", |ui| {
+                if ui.add(theme::ghost_button("Clear library")).clicked() {
+                    self.config.library.clear();
+                    if !self.backend.state().running {
+                        self.config.path = None;
+                    }
+                    self.save(&ctx);
+                }
+            });
+        });
+    }
+
+    fn about(&mut self, ui: &mut egui::Ui) {
+        ui.vertical_centered(|ui| {
+            ui.add_space(ui.available_height() / 2.0 - 170.0);
+            ui.add(Image::new(&self.logo).fit_to_exact_size(vec2(88.0, 88.0)).rounding(22.0));
+            ui.add_space(6.0);
+            ui.label(RichText::new(TITLE).size(28.0).strong());
+            ui.label(RichText::new(TAGLINE).size(16.0).color(theme::with_alpha(Color32::from_rgb(196, 181, 253), 255)));
+            ui.label(RichText::new(format!("Version {}", env!("CARGO_PKG_VERSION"))).color(MUTED).small());
+            ui.add_space(10.0);
+            ui.label(
+                RichText::new(
+                    "Play any video or image behind your desktop icons.\nIt fits every monitor automatically and stays light on your CPU.",
+                )
+                .color(MUTED),
+            );
+            ui.add_space(12.0);
+            ui.label(RichText::new("Made with Rust and egui  ·  Video playback by mpv").color(MUTED).small());
+        });
+    }
+
+    fn toast(&mut self, ctx: &egui::Context) {
+        let Some(toast) = &self.toast else {
+            return;
+        };
+        let age = ctx.input(|i| i.time) - toast.since;
+        const SHOW: f64 = 4.0;
+        if age > SHOW + 0.4 {
+            self.toast = None;
+            return;
+        }
+        let alpha = if age > SHOW { (1.0 - (age - SHOW) / 0.4) as f32 } else { 1.0 };
+        ctx.request_repaint();
+        let accent = if toast.error { DANGER } else { SUCCESS };
+        egui::Area::new(egui::Id::new("toast"))
+            .anchor(Align2::RIGHT_BOTTOM, vec2(-24.0, -112.0))
+            .interactable(false)
+            .show(ctx, |ui| {
+                ui.set_opacity(alpha);
+                Frame::none()
+                    .fill(SURFACE_2)
+                    .rounding(12.0)
+                    .stroke(Stroke::new(1.0_f32, theme::with_alpha(accent, 140)))
+                    .shadow(egui::epaint::Shadow { offset: vec2(0.0, 6.0), blur: 20.0, spread: 0.0, color: Color32::from_black_alpha(140) })
+                    .inner_margin(Margin::symmetric(14.0, 10.0))
+                    .show(ui, |ui| {
+                        ui.set_max_width(380.0);
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new(if toast.error { "⚠" } else { "✔" }).color(accent));
+                            ui.label(RichText::new(&toast.text).color(TEXT));
+                        });
+                    });
+            });
+    }
+}
+
+// ----- small widgets ---------------------------------------------------------------
+
+enum TitleIcon {
+    Minimize,
+    Close,
+}
+
+fn title_button(ui: &mut egui::Ui, icon: TitleIcon, hover_fill: Color32) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(vec2(38.0, 28.0), Sense::click());
+    let t = ui.ctx().animate_bool(resp.id, resp.hovered());
+    let painter = ui.painter();
+    painter.rect_filled(rect, 8.0, theme::with_alpha(hover_fill, (220.0 * t) as u8));
+    let stroke = Stroke::new(1.4_f32, theme::mix(MUTED, Color32::WHITE, t));
+    let c = rect.center();
+    let s = 5.0_f32;
+    match icon {
+        TitleIcon::Minimize => {
+            painter.line_segment([c + vec2(-s, 0.0), c + vec2(s, 0.0)], stroke);
+        }
+        TitleIcon::Close => {
+            painter.line_segment([c + vec2(-s, -s), c + vec2(s, s)], stroke);
+            painter.line_segment([c + vec2(-s, s), c + vec2(s, -s)], stroke);
+        }
+    }
+    resp
+}
+
+fn nav_item(ui: &mut egui::Ui, icon: &str, label: &str, selected: bool) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 40.0), Sense::click());
+    let hover = ui.ctx().animate_bool(resp.id, resp.hovered());
+    let sel = ui.ctx().animate_bool(resp.id.with("sel"), selected);
+    let painter = ui.painter();
+    if sel > 0.0 {
+        painter.rect_filled(rect, 10.0, theme::with_alpha(ACCENT, (60.0 * sel) as u8));
+        let bar = Rect::from_center_size(pos2(rect.left() + 3.0, rect.center().y), vec2(3.0, 18.0 * sel));
+        painter.rect_filled(bar, 2.0, Color32::from_rgb(167, 139, 250));
+    } else if hover > 0.0 {
+        painter.rect_filled(rect, 10.0, theme::with_alpha(SURFACE_2, (255.0 * hover) as u8));
+    }
+    let color = theme::mix(MUTED, TEXT, sel.max(hover));
+    painter.text(pos2(rect.left() + 18.0, rect.center().y), Align2::LEFT_CENTER, icon, FontId::proportional(16.0), color);
+    painter.text(pos2(rect.left() + 46.0, rect.center().y), Align2::LEFT_CENTER, label, FontId::proportional(14.5), color);
+    resp
+}
+
+fn fit_selector(ui: &mut egui::Ui, fit: &mut FitMode) -> bool {
+    let options: Vec<(FitMode, &str)> = FitMode::ALL.iter().map(|m| (*m, m.label())).collect();
+    theme::segmented(ui, fit, &options)
+}
+
+fn setting_row(ui: &mut egui::Ui, title: &str, description: &str, control: impl FnOnce(&mut egui::Ui)) {
+    theme::card().show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.horizontal(|ui| {
+            ui.vertical(|ui| {
+                ui.set_max_width(ui.available_width() - 260.0);
+                ui.label(RichText::new(title).strong().size(15.0));
+                ui.label(RichText::new(description).color(MUTED).size(13.0));
+            });
+            ui.with_layout(Layout::right_to_left(Align::Center), control);
+        });
+    });
+    ui.add_space(4.0);
+}
+
+fn file_name(path: &Path) -> String {
+    path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| path.display().to_string())
+}
+
+fn file_stem(path: &Path) -> String {
+    path.file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| file_name(path))
+}

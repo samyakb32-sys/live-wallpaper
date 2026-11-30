@@ -9,8 +9,10 @@ use crate::fit::FitMode;
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Config {
-    /// The last chosen video or image.
+    /// The current (or last) wallpaper.
     pub path: Option<PathBuf>,
+    /// Every wallpaper the user has added, shown as cards in the Library.
+    pub library: Vec<PathBuf>,
     pub fit: FitMode,
     /// Whether the live wallpaper was running when the app last changed state.
     pub active: bool,
@@ -40,7 +42,23 @@ impl Config {
     }
 
     pub fn from_json(s: &str) -> Self {
-        serde_json::from_str(s).unwrap_or_default()
+        let mut c: Self = serde_json::from_str(s).unwrap_or_default();
+        // Older configs had no library: keep their wallpaper in it.
+        if let Some(p) = c.path.clone() {
+            c.add_to_library(p);
+        }
+        c
+    }
+
+    /// Add to the front of the library (most recent first), without duplicates.
+    pub fn add_to_library(&mut self, path: PathBuf) {
+        if !self.library.contains(&path) {
+            self.library.insert(0, path);
+        }
+    }
+
+    pub fn remove_from_library(&mut self, path: &std::path::Path) {
+        self.library.retain(|p| p != path);
     }
 
     pub fn to_json(&self) -> String {
@@ -77,6 +95,7 @@ mod tests {
     fn round_trip() {
         let c = Config {
             path: Some(PathBuf::from(r"C:\Videos\rain.mp4")),
+            library: vec![PathBuf::from(r"C:\Videos\rain.mp4")],
             fit: FitMode::Fit,
             active: true,
             autostart: true,
@@ -89,6 +108,23 @@ mod tests {
         let c = Config::from_json(r#"{"path":"a.mp4"}"#);
         assert_eq!(c.fit, FitMode::Fill);
         assert!(!c.active);
+    }
+
+    #[test]
+    fn old_config_moves_path_into_library() {
+        let c = Config::from_json(r#"{"path":"a.mp4"}"#);
+        assert_eq!(c.library, vec![PathBuf::from("a.mp4")]);
+    }
+
+    #[test]
+    fn library_has_no_duplicates_and_newest_first() {
+        let mut c = Config::default();
+        c.add_to_library("a.mp4".into());
+        c.add_to_library("b.png".into());
+        c.add_to_library("a.mp4".into());
+        assert_eq!(c.library, vec![PathBuf::from("b.png"), PathBuf::from("a.mp4")]);
+        c.remove_from_library(std::path::Path::new("b.png"));
+        assert_eq!(c.library, vec![PathBuf::from("a.mp4")]);
     }
 
     #[test]
