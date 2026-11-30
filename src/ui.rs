@@ -2,6 +2,7 @@
 //! settings and about pages. Platform work goes through [`Backend`].
 
 use std::path::{Path, PathBuf};
+use std::sync::mpsc::{Receiver, TryRecvError};
 
 use eframe::egui::{
     self, pos2, text::LayoutJob, vec2, Align, Align2, Color32, FontId, Frame, Image, Layout,
@@ -30,11 +31,14 @@ const CARD_GAP: f32 = 16.0;
 pub struct PlayState {
     pub running: bool,
     pub paused: bool,
+    /// A wallpaper is being set up in the background.
+    pub busy: bool,
 }
 
 /// Everything the UI needs from the operating system.
 pub trait Backend {
-    fn apply(&mut self, path: &Path, fit: FitMode) -> Result<(), String>;
+    /// Start a wallpaper without blocking the UI; the outcome arrives on the receiver.
+    fn apply(&mut self, path: &Path, fit: FitMode) -> Receiver<Result<(), String>>;
     fn stop(&mut self);
     fn set_paused(&mut self, paused: bool);
     fn state(&self) -> PlayState;
@@ -43,7 +47,10 @@ pub trait Backend {
     fn set_autostart(&mut self, on: bool) -> Result<(), String>;
     /// Called when the window is closed. Return true if the app keeps running in the tray.
     fn hide_to_tray(&mut self) -> bool;
-    fn show_window(&mut self);
+    /// A way to bring the window back from another thread.
+    fn window_shower(&self) -> Box<dyn Fn() + Send> {
+        Box::new(|| {})
+    }
     fn reveal(&mut self, path: &Path);
     /// The startup animation finished and the window became the main window.
     fn splash_done(&mut self) {}
@@ -71,6 +78,14 @@ pub struct App<B: Backend> {
     toast: Option<Toast>,
     mpv_found: bool,
     splash: Option<Splash>,
+    pending: Option<Pending>,
+}
+
+/// A wallpaper the background thread is still setting up.
+struct Pending {
+    path: PathBuf,
+    result: Receiver<Result<(), String>>,
+    welcome: bool,
 }
 
 enum CardAction {
@@ -100,13 +115,12 @@ impl<B: Backend> App<B> {
             toast: None,
             mpv_found: player::find_mpv().is_some(),
             splash: with_splash.then(Splash::new),
+            pending: None,
         };
         // With the splash, the saved wallpaper is restored when its progress bar gets there.
         if !with_splash {
-            app.restore_saved(ctx);
-            if start_hidden && app.toast.as_ref().is_some_and(|t| t.error) {
-                app.backend.show_window();
-            }
+            // When starting hidden in the tray, pop the window up if restoring fails.
+            app.restore_saved(ctx, start_hidden);
         }
         app
     }
@@ -125,15 +139,12 @@ impl<B: Backend> App<B> {
         }
     }
 
-    fn restore_saved(&mut self, ctx: &egui::Context) {
+    fn restore_saved(&mut self, ctx: &egui::Context, show_on_error: bool) {
         if !self.config.active {
             return;
         }
         if let Some(path) = self.config.path.clone() {
-            self.set_wallpaper(ctx, path.clone());
-            if self.backend.state().running {
-                self.notify(ctx, format!("Welcome back. {} is playing behind your icons.", file_name(&path)), false);
-            }
+            self.start(ctx, path, true, show_on_error);
         }
     }
 
@@ -166,10 +177,61 @@ impl<B: Backend> App<B> {
     fn set_wallpaper(&mut self, ctx: &egui::Context, path: PathBuf) {
         self.config.add_to_library(path.clone());
         self.config.path = Some(path.clone());
-        match self.backend.apply(&path, self.config.fit) {
+        self.save(ctx);
+        self.start(ctx, path, false, false);
+    }
+
+    /// Hand the wallpaper to the background thread; [`Self::poll_pending`] reports back.
+    fn start(&mut self, ctx: &egui::Context, path: PathBuf, welcome: bool, show_on_error: bool) {
+        let engine_result = self.backend.apply(&path, self.config.fit);
+        // A small relay thread wakes the UI as soon as the result is in, even if the
+        // window is hidden in the tray (hidden windows don't run UI frames).
+        let (tx, result) = std::sync::mpsc::channel();
+        let show = show_on_error.then(|| self.backend.window_shower());
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let outcome = engine_result
+                .recv()
+                .unwrap_or_else(|_| Err("The wallpaper engine stopped unexpectedly.".into()));
+            let failed = outcome.is_err();
+            let _ = tx.send(outcome);
+            if failed {
+                if let Some(show) = show {
+                    show();
+                }
+            }
+            ctx.request_repaint();
+        });
+        self.pending = Some(Pending { path, result, welcome });
+    }
+
+    fn poll_pending(&mut self, ctx: &egui::Context) {
+        let Some(p) = &self.pending else {
+            return;
+        };
+        let outcome = match p.result.try_recv() {
+            Ok(r) => r,
+            Err(TryRecvError::Empty) => {
+                ctx.request_repaint_after(std::time::Duration::from_millis(100));
+                return;
+            }
+            Err(TryRecvError::Disconnected) => Err("The wallpaper engine stopped unexpectedly.".into()),
+        };
+        let p = self.pending.take().unwrap();
+        // Ignore results for a wallpaper the user has already switched away from.
+        if self.config.path.as_ref() != Some(&p.path) {
+            return;
+        }
+        match outcome {
             Ok(()) => {
                 self.config.active = true;
-                self.notify(ctx, format!("Wallpaper set: {}", file_name(&path)), false);
+                let name = file_name(&p.path);
+                let msg = if p.welcome {
+                    format!("Welcome back. {name} is playing behind your icons.")
+                } else {
+                    format!("Wallpaper set: {name}")
+                };
+                self.notify(ctx, msg, false);
             }
             Err(e) => {
                 self.config.active = false;
@@ -275,8 +337,8 @@ impl<B: Backend> App<B> {
     pub fn ui(&mut self, ctx: &egui::Context) {
         if let Some(splash) = &mut self.splash {
             match splash.show(ctx, &self.logo) {
-                splash::Event::Running => {}
-                splash::Event::Attach => self.restore_saved(ctx),
+                splash::Event::Running => self.poll_pending(ctx),
+                splash::Event::Attach => self.restore_saved(ctx, false),
                 splash::Event::Finished => {
                     self.splash = None;
                     self.enter_main(ctx);
@@ -288,9 +350,12 @@ impl<B: Backend> App<B> {
             ctx.send_viewport_cmd(ViewportCommand::CancelClose);
         }
         self.handle_drops(ctx);
+        self.poll_pending(ctx);
         let state = self.backend.state();
         // The tray menu can stop the wallpaper behind our back; keep settings in sync.
-        self.config.active = state.running;
+        if self.pending.is_none() && !state.busy {
+            self.config.active = state.running;
+        }
 
         self.background(ctx);
         self.title_bar(ctx);
@@ -406,7 +471,8 @@ impl<B: Backend> App<B> {
                     .show(ui, |ui| {
                         ui.set_width(ui.available_width());
                         ui.horizontal_centered(|ui| {
-                            let current = self.config.path.clone().filter(|_| state.running);
+                            let loading = self.pending.is_some() || state.busy;
+                            let current = self.config.path.clone().filter(|_| state.running || loading);
                             let thumb_rect = ui.allocate_exact_size(vec2(96.0, 54.0), Sense::hover()).0;
                             match &current {
                                 Some(p) => self.paint_thumb(ui, thumb_rect, p, 8.0),
@@ -418,6 +484,7 @@ impl<B: Backend> App<B> {
                             ui.vertical(|ui| {
                                 ui.add_space(4.0);
                                 let label = match (state.running, state.paused) {
+                                    _ if loading => "SETTING WALLPAPER…",
                                     (true, false) => "NOW PLAYING",
                                     (true, true) => "PAUSED",
                                     _ => "NOTHING PLAYING",
@@ -428,7 +495,9 @@ impl<B: Backend> App<B> {
                             });
 
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                if state.running {
+                                if loading {
+                                    ui.add(egui::Spinner::new().size(22.0).color(ACCENT));
+                                } else if state.running {
                                     if ui.add(theme::ghost_button("⏹  Stop")).on_hover_text("Restore your normal wallpaper").clicked() {
                                         self.stop(ctx);
                                     }

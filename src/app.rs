@@ -3,6 +3,7 @@
 use std::cell::RefCell;
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
+use std::sync::mpsc::Receiver;
 use std::sync::Arc;
 
 use eframe::egui;
@@ -12,7 +13,7 @@ use tray_icon::{MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIc
 
 use crate::config::{self, Config};
 use crate::desktop;
-use crate::engine::ENGINE;
+use crate::engine;
 use crate::fit::FitMode;
 use crate::icon;
 use crate::player::PICKER_EXTS;
@@ -115,21 +116,21 @@ struct WinBackend {
 }
 
 impl Backend for WinBackend {
-    fn apply(&mut self, path: &Path, fit: FitMode) -> Result<(), String> {
-        ENGINE.lock().unwrap().apply(path, fit)
+    fn apply(&mut self, path: &Path, fit: FitMode) -> Receiver<Result<(), String>> {
+        engine::apply(path, fit)
     }
 
     fn stop(&mut self) {
-        ENGINE.lock().unwrap().stop();
+        engine::stop();
     }
 
     fn set_paused(&mut self, paused: bool) {
-        ENGINE.lock().unwrap().set_paused(paused);
+        engine::set_paused(paused);
     }
 
     fn state(&self) -> PlayState {
-        let e = ENGINE.lock().unwrap();
-        PlayState { running: e.is_running(), paused: e.is_paused() }
+        let s = engine::status();
+        PlayState { running: s.running, paused: s.paused, busy: s.busy }
     }
 
     fn pick_files(&mut self) -> Vec<PathBuf> {
@@ -153,8 +154,9 @@ impl Backend for WinBackend {
         true
     }
 
-    fn show_window(&mut self) {
-        desktop::show_window(self.hwnd);
+    fn window_shower(&self) -> Box<dyn Fn() + Send> {
+        let hwnd = self.hwnd;
+        Box::new(move || desktop::show_window(hwnd))
     }
 
     fn splash_done(&mut self) {
@@ -244,13 +246,9 @@ fn install_tray(hwnd: isize, ctx: egui::Context) {
         if e.id == open_id {
             desktop::show_window(hwnd);
         } else if e.id == pause_id {
-            if let Ok(mut engine) = ENGINE.try_lock() {
-                engine.toggle_pause();
-            }
+            engine::toggle_pause();
         } else if e.id == stop_id {
-            if let Ok(mut engine) = ENGINE.try_lock() {
-                engine.stop();
-            }
+            engine::stop();
             let mut c = Config::load();
             c.active = false;
             let _ = c.save();
@@ -269,9 +267,8 @@ fn install_tray(hwnd: isize, ctx: egui::Context) {
 }
 
 fn quit() -> ! {
-    if let Ok(mut engine) = ENGINE.lock() {
-        engine.stop();
-    }
+    // Wait a moment so mpv is closed and the normal wallpaper is back before we exit.
+    engine::stop_and_wait(std::time::Duration::from_secs(3));
     // Drop the tray icon so it disappears from the taskbar right away.
     let _ = TRAY.try_with(|t| t.borrow_mut().take());
     std::process::exit(0);

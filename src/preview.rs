@@ -8,6 +8,7 @@
 //! (a virtual X display has no compositor, so true transparency shows as black).
 
 use std::path::{Path, PathBuf};
+use std::sync::mpsc::{channel, Receiver};
 
 use eframe::egui;
 
@@ -21,13 +22,16 @@ struct FakeBackend {
 }
 
 impl Backend for FakeBackend {
-    fn apply(&mut self, path: &Path, _fit: FitMode) -> Result<(), String> {
-        if path.is_file() {
-            self.state = Some(PlayState { running: true, paused: false });
+    fn apply(&mut self, path: &Path, _fit: FitMode) -> Receiver<Result<(), String>> {
+        let (tx, rx) = channel();
+        let result = if path.is_file() {
+            self.state = Some(PlayState { running: true, paused: false, busy: false });
             Ok(())
         } else {
             Err(format!("File not found: {}", path.display()))
-        }
+        };
+        let _ = tx.send(result);
+        rx
     }
     fn stop(&mut self) {
         self.state = None;
@@ -38,7 +42,7 @@ impl Backend for FakeBackend {
         }
     }
     fn state(&self) -> PlayState {
-        self.state.unwrap_or(PlayState { running: false, paused: false })
+        self.state.unwrap_or(PlayState { running: false, paused: false, busy: false })
     }
     fn pick_files(&mut self) -> Vec<PathBuf> {
         Vec::new()
@@ -52,7 +56,6 @@ impl Backend for FakeBackend {
     fn hide_to_tray(&mut self) -> bool {
         false
     }
-    fn show_window(&mut self) {}
     fn reveal(&mut self, _path: &Path) {}
 }
 

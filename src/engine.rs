@@ -1,40 +1,236 @@
 //! Owns the running wallpaper: one window + one mpv per monitor.
+//!
+//! All of it lives on a dedicated "wallpaper thread" with its own Win32 message
+//! loop. That thread owns our wallpaper windows, so when Windows ties their input
+//! queue to Explorer and to mpv (which it does for cross-process child windows),
+//! a busy mpv can only stall that thread and never the app window. The UI talks
+//! to it through [`apply`], [`stop`], [`set_paused`] and reads [`status`].
 
+use std::cell::RefCell;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
-use std::time::Duration;
+use std::sync::mpsc::{channel, Receiver, Sender};
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
+
+use windows::Win32::Foundation::{LPARAM, WPARAM};
+use windows::Win32::UI::WindowsAndMessaging::{
+    DispatchMessageW, GetMessageW, PeekMessageW, PostThreadMessageW, TranslateMessage, MSG,
+    PM_NOREMOVE, PM_REMOVE, WM_APP,
+};
 
 use crate::desktop;
 use crate::fit::FitMode;
 use crate::player::Player;
+
+/// What the UI can see about the wallpaper, updated by the wallpaper thread.
+#[derive(Clone, Copy, Default, Debug)]
+pub struct Status {
+    pub running: bool,
+    pub paused: bool,
+    /// A wallpaper is being set up right now.
+    pub busy: bool,
+}
+
+static STATUS: Mutex<Status> = Mutex::new(Status { running: false, paused: false, busy: false });
+
+pub fn status() -> Status {
+    *STATUS.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+enum Cmd {
+    Apply { path: PathBuf, fit: FitMode, reply: Sender<Result<(), String>> },
+    Stop { done: Option<Sender<()>> },
+    SetPaused(bool),
+    TogglePause,
+}
+
+/// Start (or switch) the wallpaper. Returns at once; the result arrives on the receiver.
+pub fn apply(path: &Path, fit: FitMode) -> Receiver<Result<(), String>> {
+    let (reply, rx) = channel();
+    set_status(|s| s.busy = true);
+    send(Cmd::Apply { path: path.to_owned(), fit, reply });
+    rx
+}
+
+pub fn stop() {
+    send(Cmd::Stop { done: None });
+}
+
+/// Stop and wait (briefly) until the normal wallpaper is back. Used when quitting.
+pub fn stop_and_wait(timeout: Duration) {
+    let (done, rx) = channel();
+    send(Cmd::Stop { done: Some(done) });
+    let _ = rx.recv_timeout(timeout);
+}
+
+pub fn set_paused(paused: bool) {
+    send(Cmd::SetPaused(paused));
+}
+
+pub fn toggle_pause() {
+    send(Cmd::TogglePause);
+}
+
+// ----- the wallpaper thread -------------------------------------------------------
+
+struct Worker {
+    tx: Sender<Cmd>,
+    thread_id: u32,
+}
+
+fn worker() -> &'static Worker {
+    static WORKER: OnceLock<Worker> = OnceLock::new();
+    WORKER.get_or_init(|| {
+        let (tx, rx) = channel::<Cmd>();
+        let (id_tx, id_rx) = channel();
+        std::thread::Builder::new()
+            .name("wallpaper".into())
+            .spawn(move || {
+                unsafe {
+                    // Make sure this thread has a message queue before anyone posts to it.
+                    let mut msg = MSG::default();
+                    let _ = PeekMessageW(&mut msg, None, 0, 0, PM_NOREMOVE);
+                    let _ = id_tx.send(windows::Win32::System::Threading::GetCurrentThreadId());
+                }
+                run(rx);
+            })
+            .expect("could not start the wallpaper thread");
+        let thread_id = id_rx.recv().unwrap_or(0);
+        Worker { tx, thread_id }
+    })
+}
+
+fn send(cmd: Cmd) {
+    let w = worker();
+    if w.tx.send(cmd).is_ok() {
+        // Wake the thread's message loop so it picks the command up.
+        unsafe {
+            let _ = PostThreadMessageW(w.thread_id, WM_APP, WPARAM(0), LPARAM(0));
+        }
+    }
+}
+
+thread_local! {
+    static ENGINE: RefCell<Engine> = const { RefCell::new(Engine::new()) };
+}
+
+fn run(rx: Receiver<Cmd>) {
+    let mut msg = MSG::default();
+    loop {
+        while let Ok(cmd) = rx.try_recv() {
+            handle(cmd);
+        }
+        let got = unsafe { GetMessageW(&mut msg, None, 0, 0) };
+        if got.0 <= 0 {
+            break;
+        }
+        unsafe {
+            let _ = TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+    }
+}
+
+fn handle(cmd: Cmd) {
+    ENGINE.with(|cell| {
+        let Ok(mut engine) = cell.try_borrow_mut() else {
+            return;
+        };
+        match cmd {
+            Cmd::Apply { path, fit, reply } => {
+                let result = engine.apply(&path, fit);
+                publish(&engine, false);
+                let _ = reply.send(result);
+            }
+            Cmd::Stop { done } => {
+                engine.stop();
+                publish(&engine, false);
+                if let Some(d) = done {
+                    let _ = d.send(());
+                }
+            }
+            Cmd::SetPaused(p) => {
+                engine.set_paused(p);
+                publish(&engine, false);
+            }
+            Cmd::TogglePause => {
+                let p = !engine.paused;
+                engine.set_paused(p);
+                publish(&engine, false);
+            }
+        }
+    });
+}
+
+fn set_status(f: impl FnOnce(&mut Status)) {
+    let mut s = STATUS.lock().unwrap_or_else(|e| e.into_inner());
+    f(&mut s);
+}
+
+fn publish(engine: &Engine, busy: bool) {
+    set_status(|s| {
+        s.running = engine.is_running();
+        s.paused = engine.paused;
+        s.busy = busy;
+    });
+}
+
+/// Keep handling window messages for a while instead of sleeping, so mpv can
+/// finish attaching to our windows while we wait for it.
+fn pump_for(d: Duration) {
+    let end = Instant::now() + d;
+    let mut msg = MSG::default();
+    while Instant::now() < end {
+        unsafe {
+            while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+                let _ = TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+        }
+        std::thread::sleep(Duration::from_millis(15));
+    }
+}
+
+/// Rebuild after a resolution/monitor change or an Explorer restart so the
+/// wallpaper keeps fitting every screen. Runs on the wallpaper thread.
+pub fn reapply() {
+    ENGINE.with(|cell| {
+        let Ok(mut engine) = cell.try_borrow_mut() else {
+            return;
+        };
+        if let Some((path, fit)) = engine.current.clone() {
+            let paused = engine.paused;
+            if engine.apply(&path, fit).is_ok() && paused {
+                engine.set_paused(true);
+            }
+            publish(&engine, false);
+        }
+    });
+}
+
+// ----- the engine itself ----------------------------------------------------------
 
 struct Host {
     hwnd: isize,
     player: Player,
 }
 
-pub struct Engine {
+struct Engine {
     hosts: Vec<Host>,
     current: Option<(PathBuf, FitMode)>,
     paused: bool,
 }
-
-pub static ENGINE: Mutex<Engine> = Mutex::new(Engine::new());
 
 impl Engine {
     const fn new() -> Self {
         Engine { hosts: Vec::new(), current: None, paused: false }
     }
 
-    pub fn is_running(&self) -> bool {
+    fn is_running(&self) -> bool {
         !self.hosts.is_empty()
     }
 
-    pub fn is_paused(&self) -> bool {
-        self.paused
-    }
-
-    pub fn apply(&mut self, path: &Path, fit: FitMode) -> Result<(), String> {
+    fn apply(&mut self, path: &Path, fit: FitMode) -> Result<(), String> {
         if !path.is_file() {
             return Err(format!("File not found: {}", path.display()));
         }
@@ -56,7 +252,7 @@ impl Engine {
         }
 
         // Catch files mpv can't open instead of silently showing a black screen.
-        std::thread::sleep(Duration::from_millis(400));
+        pump_for(Duration::from_millis(500));
         if self.hosts.iter_mut().any(|h| h.player.exited().is_some()) {
             self.teardown();
             desktop::restore_static_wallpaper();
@@ -68,42 +264,24 @@ impl Engine {
         Ok(())
     }
 
-    pub fn stop(&mut self) {
+    fn stop(&mut self) {
         self.teardown();
         self.current = None;
         self.paused = false;
         desktop::restore_static_wallpaper();
     }
 
-    pub fn set_paused(&mut self, paused: bool) {
+    fn set_paused(&mut self, paused: bool) {
         for h in &self.hosts {
             h.player.set_paused(paused);
         }
         self.paused = paused && self.is_running();
     }
 
-    pub fn toggle_pause(&mut self) {
-        self.set_paused(!self.paused);
-    }
-
     fn teardown(&mut self) {
         for h in self.hosts.drain(..) {
             h.player.kill();
             desktop::destroy(desktop::to_hwnd(h.hwnd));
-        }
-    }
-}
-
-/// Rebuild after a resolution/monitor change or an Explorer restart so the
-/// wallpaper keeps fitting every screen.
-pub fn reapply() {
-    let Ok(mut engine) = ENGINE.try_lock() else {
-        return;
-    };
-    if let Some((path, fit)) = engine.current.clone() {
-        let paused = engine.paused;
-        if engine.apply(&path, fit).is_ok() && paused {
-            engine.set_paused(true);
         }
     }
 }
