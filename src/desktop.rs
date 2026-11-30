@@ -183,26 +183,32 @@ pub fn monitors() -> Vec<Rect> {
 pub fn create_host(parent: &Parent, r: Rect) -> Result<HWND, String> {
     unsafe {
         let hinst = GetModuleHandleW(None).map_err(|e| e.to_string())?;
-        let ex = if parent.raised_desktop.is_some() {
-            WS_EX_NOACTIVATE | WS_EX_LAYERED
-        } else {
-            WS_EX_NOACTIVATE
+        let create = |ex: WINDOW_EX_STYLE| {
+            CreateWindowExW(
+                ex,
+                CLASS,
+                w!(""),
+                WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS | WS_CLIPCHILDREN,
+                r.left,
+                r.top,
+                r.width(),
+                r.height(),
+                parent.hwnd,
+                None,
+                hinst,
+                None,
+            )
         };
-        let hwnd = CreateWindowExW(
-            ex,
-            CLASS,
-            w!(""),
-            WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS | WS_CLIPCHILDREN,
-            r.left,
-            r.top,
-            r.width(),
-            r.height(),
-            parent.hwnd,
-            None,
-            hinst,
-            None,
-        )
-        .map_err(|e| format!("Could not create the wallpaper window: {e}"))?;
+        // The 24H2 desktop wants a layered child window. If Windows refuses that,
+        // a plain child window still works on most builds, so try it before giving up.
+        let hwnd = match parent.raised_desktop {
+            Some(_) => create(WS_EX_NOACTIVATE | WS_EX_LAYERED).or_else(|_| create(WS_EX_NOACTIVATE)),
+            None => create(WS_EX_NOACTIVATE),
+        }
+        .map_err(|e| {
+            let layout = if parent.raised_desktop.is_some() { "new (24H2)" } else { "classic" };
+            format!("Could not create the wallpaper window ({layout} desktop layout): {}", e.message())
+        })?;
 
         if let Some((defview, workerw)) = parent.raised_desktop {
             let _ = SetLayeredWindowAttributes(hwnd, COLORREF(0), 255, LWA_ALPHA);
