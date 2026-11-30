@@ -1,0 +1,62 @@
+name: Build Windows app
+
+on:
+  push:
+    branches: ["**"]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Test
+        run: cargo test
+
+      - name: Clippy
+        run: cargo clippy --release -- -D warnings
+
+      - name: Build
+        run: cargo build --release
+
+      - name: Download mpv
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # Latest static Windows build of mpv (single mpv.exe, no extra DLLs).
+          gh release download --repo shinchiro/mpv-winbuild-cmake --pattern "mpv-x86_64-2*.7z" --output mpv.7z
+          7z x mpv.7z -ompv-extract >/dev/null
+          ls mpv-extract
+
+      - name: Package
+        shell: bash
+        run: |
+          mkdir -p dist/LiveWallpaper
+          cp target/release/live-wallpaper.exe dist/LiveWallpaper/
+          cp mpv-extract/mpv.exe dist/LiveWallpaper/
+          cp README.md dist/LiveWallpaper/
+          cd dist && 7z a ../LiveWallpaper-windows-x64.zip LiveWallpaper >/dev/null
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: LiveWallpaper-windows-x64
+          path: dist/LiveWallpaper
+
+      - name: Publish release (on version tags)
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: LiveWallpaper-windows-x64.zip
