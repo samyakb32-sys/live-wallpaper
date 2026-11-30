@@ -69,8 +69,10 @@ pub fn set_picture(hwnd: HWND, img: &image::RgbaImage) -> Result<(), String> {
         }
         // RGBA -> BGRA, straight into the bitmap's memory.
         let dst = std::slice::from_raw_parts_mut(bits as *mut u8, (w * h * 4) as usize);
-        for (d, s) in dst.chunks_exact_mut(4).zip(img.as_raw().chunks_exact(4)) {
-            d.copy_from_slice(&[s[2], s[1], s[0], 255]);
+        let (dst_px, _) = dst.as_chunks_mut::<4>();
+        let (src_px, _) = img.as_raw().as_chunks::<4>();
+        for (d, s) in dst_px.iter_mut().zip(src_px) {
+            *d = [s[2], s[1], s[0], 255];
         }
         clear_picture(hwnd);
         PICTURES.with(|p| p.borrow_mut().insert(from_hwnd(hwnd), Picture { bitmap: bitmap.0 as isize, w, h }));
