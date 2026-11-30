@@ -1,13 +1,18 @@
 //! Win32 plumbing: finding the window that sits behind the desktop icons, creating
 //! our wallpaper windows inside it, and putting the normal wallpaper back.
 
+use std::cell::RefCell;
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::OnceLock;
 
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{BOOL, COLORREF, HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
-    EnumDisplayMonitors, GetStockObject, BLACK_BRUSH, HBRUSH, HDC, HMONITOR,
+    BeginPaint, BitBlt, CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, EndPaint,
+    EnumDisplayMonitors, GetDC, GetStockObject, InvalidateRect, ReleaseDC, SelectObject,
+    BITMAPINFO, BITMAPINFOHEADER, BI_RGB, BLACK_BRUSH, DIB_RGB_COLORS, HBITMAP, HBRUSH, HDC,
+    HMONITOR, PAINTSTRUCT, SRCCOPY,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::WindowsAndMessaging::*;
@@ -18,6 +23,80 @@ const CLASS: PCWSTR = w!("LiveWallpaperHost");
 const RELAYOUT_TIMER: usize = 1;
 
 static TASKBAR_CREATED: AtomicU32 = AtomicU32::new(0);
+
+/// A still image painted by a wallpaper window: (bitmap handle, width, height).
+#[derive(Clone, Copy)]
+struct Picture {
+    bitmap: isize,
+    w: i32,
+    h: i32,
+}
+
+thread_local! {
+    // Wallpaper windows live on the wallpaper thread, so their pictures do too.
+    static PICTURES: RefCell<HashMap<isize, Picture>> = RefCell::new(HashMap::new());
+}
+
+fn picture(hwnd: HWND) -> Option<Picture> {
+    PICTURES.with(|p| p.borrow().get(&from_hwnd(hwnd)).copied())
+}
+
+/// Show a still image (already scaled to the window's size) in a wallpaper window,
+/// without any video player.
+pub fn set_picture(hwnd: HWND, img: &image::RgbaImage) -> Result<(), String> {
+    let (w, h) = (img.width() as i32, img.height() as i32);
+    unsafe {
+        let info = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: w,
+                biHeight: -h, // top-down rows
+                biPlanes: 1,
+                biBitCount: 32,
+                biCompression: BI_RGB.0,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let screen = GetDC(None);
+        let mut bits: *mut std::ffi::c_void = std::ptr::null_mut();
+        let bitmap = CreateDIBSection(screen, &info, DIB_RGB_COLORS, &mut bits, None, 0);
+        ReleaseDC(None, screen);
+        let bitmap = bitmap.map_err(|e| format!("Could not create the picture: {}", e.message()))?;
+        if bits.is_null() {
+            let _ = DeleteObject(bitmap);
+            return Err("Could not create the picture.".into());
+        }
+        // RGBA -> BGRA, straight into the bitmap's memory.
+        let dst = std::slice::from_raw_parts_mut(bits as *mut u8, (w * h * 4) as usize);
+        for (d, s) in dst.chunks_exact_mut(4).zip(img.as_raw().chunks_exact(4)) {
+            d.copy_from_slice(&[s[2], s[1], s[0], 255]);
+        }
+        clear_picture(hwnd);
+        PICTURES.with(|p| p.borrow_mut().insert(from_hwnd(hwnd), Picture { bitmap: bitmap.0 as isize, w, h }));
+        let _ = InvalidateRect(hwnd, None, false);
+    }
+    Ok(())
+}
+
+fn clear_picture(hwnd: HWND) {
+    if let Some(old) = PICTURES.with(|p| p.borrow_mut().remove(&from_hwnd(hwnd))) {
+        unsafe {
+            let _ = DeleteObject(HBITMAP(old.bitmap as *mut _));
+        }
+    }
+}
+
+unsafe fn paint_picture(hwnd: HWND, pic: Picture) {
+    let mut ps = PAINTSTRUCT::default();
+    let hdc = BeginPaint(hwnd, &mut ps);
+    let mem = CreateCompatibleDC(hdc);
+    let old = SelectObject(mem, HBITMAP(pic.bitmap as *mut _));
+    let _ = BitBlt(hdc, 0, 0, pic.w, pic.h, mem, 0, 0, SRCCOPY);
+    SelectObject(mem, old);
+    let _ = DeleteDC(mem);
+    let _ = EndPaint(hwnd, &ps);
+}
 
 pub fn to_hwnd(h: isize) -> HWND {
     HWND(h as *mut _)
@@ -80,6 +159,15 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         // events just restart the timer.
         SetTimer(hwnd, RELAYOUT_TIMER, 1500, None);
         return LRESULT(0);
+    }
+    if let Some(pic) = picture(hwnd) {
+        if msg == WM_ERASEBKGND {
+            return LRESULT(1); // the picture covers everything
+        }
+        if msg == WM_PAINT {
+            paint_picture(hwnd, pic);
+            return LRESULT(0);
+        }
     }
     if msg == WM_TIMER && wp.0 == RELAYOUT_TIMER {
         let _ = KillTimer(hwnd, RELAYOUT_TIMER);
@@ -234,6 +322,7 @@ pub fn create_host(parent: &Parent, r: Rect) -> Result<HWND, String> {
 }
 
 pub fn destroy(hwnd: HWND) {
+    clear_picture(hwnd);
     unsafe {
         if IsWindow(hwnd).as_bool() {
             let _ = DestroyWindow(hwnd);

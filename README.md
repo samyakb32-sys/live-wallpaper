@@ -40,6 +40,7 @@ Resolution badlo, monitor lagao/hatao, ya Explorer restart ho, toh wallpaper apn
 - **Settings:** scaling, *Start with Windows* toggle, *Startup animation* toggle, video engine (mpv) ka status, aur *Clear library*.
 - **Tray icon:** window band karne par app tray (ghadi ke paas) me chalta rehta hai. Right-click karne par Open, Pause / Resume, Stop aur Quit milte hain.
 - **Stop / Quit:** aapka normal Windows wallpaper wapas aa jata hai.
+- **Halka:** still images (JPG/PNG/WebP/BMP) bina video player ke dikhti hain, toh ~0% CPU lagta hai. Videos mpv ki halki settings (fast profile, chhota buffer, below-normal priority) ke saath chalte hain. Wallpaper kabhi apne aap nahi rukta, aur tray me jaate hi app apni UI memory Windows ko lauta deta hai.
 - **Formats:** mp4, mkv, webm, mov, avi, wmv, gif, jpg, png, webp, bmp, avif aur aur bhi (mpv jo chala sake). Video bina awaaz ke loop hota hai, hardware decoding ke saath.
 - Command line: `live-wallpaper.exe "C:\Videos\rain.mp4"` seedha woh file laga deta hai.
 

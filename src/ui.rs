@@ -530,8 +530,10 @@ impl<B: Backend> App<B> {
                                     if ui.add(theme::ghost_button("⏹  Stop")).on_hover_text("Restore your normal wallpaper").clicked() {
                                         self.stop(ctx);
                                     }
+                                    // Still images never move, so there is nothing to pause.
+                                    let is_video = self.config.path.as_deref().is_some_and(|p| !player::is_image(p));
                                     let (icon, tip) = if state.paused { ("▶  Resume", "Resume") } else { ("⏸  Pause", "Pause") };
-                                    if ui.add(theme::primary_button(icon)).on_hover_text(tip).clicked() {
+                                    if is_video && ui.add(theme::primary_button(icon)).on_hover_text(tip).clicked() {
                                         self.backend.set_paused(!state.paused);
                                     }
                                 } else if let Some(path) = self.config.path.clone() {

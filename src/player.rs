@@ -72,10 +72,23 @@ pub fn mpv_args(path: &Path, fit: FitMode, wid: isize, ipc_name: &str, sound: bo
         "--hwdec=auto-safe",
         "--really-quiet",
         "--terminal=no",
-        "--background-color=#000000",
         // Classic (bit-blt) presentation: the flip model renders black inside the
         // layered windows that the Windows 11 24H2 desktop requires.
         "--d3d11-flip=no",
+        // Keep it light: the classic renderer with its fast scaling profile, a small
+        // read-ahead buffer (default can reach ~150 MB), nothing we never show
+        // (subtitles, stats, web streams), and a lower priority so games and other
+        // apps always get the CPU first. The wallpaper itself never pauses.
+        "--vo=gpu",
+        "--profile=fast",
+        "--demuxer-max-bytes=32MiB",
+        "--demuxer-max-back-bytes=0",
+        "--sid=no",
+        "--sub-auto=no",
+        "--audio-file-auto=no",
+        "--ytdl=no",
+        "--load-stats-overlay=no",
+        "--priority=belownormal",
     ]
     .iter()
     .map(OsString::from)
@@ -269,6 +282,9 @@ mod tests {
         assert!(s.contains(&"--loop-file=inf".to_string()));
         assert!(s.contains(&"--no-audio".to_string()), "silent by default");
         assert!(s.contains(&"--d3d11-flip=no".to_string()));
+        for light in ["--profile=fast", "--demuxer-max-bytes=32MiB", "--priority=belownormal"] {
+            assert!(s.contains(&light.to_string()), "{light}");
+        }
         assert!(!s.iter().any(|x| x.starts_with("--image-display-duration")));
         // The file comes last, after `--`, so names starting with '-' are safe.
         assert_eq!(&s[s.len() - 2..], &["--".to_string(), "rain.mp4".to_string()]);

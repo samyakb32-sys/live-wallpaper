@@ -93,6 +93,13 @@ pub fn run() -> eframe::Result<()> {
                 round_corners(hwnd);
             }
             install_tray(hwnd, cc.egui_ctx.clone());
+            if background {
+                // Started hidden in the tray: once startup has settled, give the UI's memory back.
+                std::thread::spawn(|| {
+                    std::thread::sleep(std::time::Duration::from_secs(8));
+                    trim_memory();
+                });
+            }
             let backend = WinBackend { hwnd };
             Ok(Box::new(WinApp(ui::App::new(&cc.egui_ctx, config, backend, background, with_splash))))
         }),
@@ -151,6 +158,7 @@ impl Backend for WinBackend {
 
     fn hide_to_tray(&mut self) -> bool {
         desktop::hide_window(self.hwnd);
+        trim_memory();
         true
     }
 
@@ -174,6 +182,15 @@ impl Backend for WinBackend {
         let _ = std::process::Command::new("explorer.exe")
             .raw_arg(format!("/select,\"{}\"", path.display()))
             .spawn();
+    }
+}
+
+/// Hand memory the hidden window no longer touches back to Windows, so the app
+/// sitting in the tray stays small. Pages come back on demand if it is reopened.
+fn trim_memory() {
+    use windows::Win32::System::Threading::{GetCurrentProcess, SetProcessWorkingSetSize};
+    unsafe {
+        let _ = SetProcessWorkingSetSize(GetCurrentProcess(), usize::MAX, usize::MAX);
     }
 }
 

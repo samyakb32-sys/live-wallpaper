@@ -10,6 +10,7 @@ mod icon;
 mod log;
 mod player;
 mod splash;
+mod still;
 mod theme;
 mod thumbs;
 mod ui;

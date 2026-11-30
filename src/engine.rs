@@ -217,7 +217,8 @@ pub fn reapply() {
 
 struct Host {
     hwnd: isize,
-    player: Player,
+    /// `None` for still images, which the window paints itself.
+    player: Option<Player>,
 }
 
 struct Engine {
@@ -249,12 +250,30 @@ impl Engine {
         log(&format!("parent origin {origin:?}, monitors {monitors:?}"));
         let mpv_log = crate::log::dir().map(|d| d.join("mpv.log"));
 
+        // Still images are drawn by our own window: no video player at all.
+        if crate::still::can_render(path) {
+            let img = crate::still::load(path)?;
+            for monitor in monitors {
+                let hwnd = desktop::create_host(&parent, monitor.relative_to(origin))?;
+                self.hosts.push(Host { hwnd: desktop::from_hwnd(hwnd), player: None });
+                let scaled = crate::still::fit_image(&img, monitor.width() as u32, monitor.height() as u32, opts.fit);
+                if let Err(e) = desktop::set_picture(hwnd, &scaled) {
+                    self.teardown();
+                    return Err(e);
+                }
+            }
+            log("still image drawn without mpv");
+            self.current = Some((path.to_owned(), opts));
+            self.paused = false;
+            return Ok(());
+        }
+
         for (i, monitor) in monitors.into_iter().enumerate() {
             let hwnd = desktop::create_host(&parent, monitor.relative_to(origin))?;
             // Only the first screen plays audio (otherwise it echoes) and writes the mpv log.
             let log_file = if i == 0 { mpv_log.as_deref() } else { None };
             match Player::spawn(path, opts.fit, desktop::from_hwnd(hwnd), i, opts.sound && i == 0, log_file) {
-                Ok(player) => self.hosts.push(Host { hwnd: desktop::from_hwnd(hwnd), player }),
+                Ok(player) => self.hosts.push(Host { hwnd: desktop::from_hwnd(hwnd), player: Some(player) }),
                 Err(e) => {
                     desktop::destroy(hwnd);
                     self.teardown();
@@ -265,7 +284,7 @@ impl Engine {
 
         // Catch files mpv can't open instead of silently showing a black screen.
         pump_for(Duration::from_millis(500));
-        if let Some(code) = self.hosts.iter_mut().find_map(|h| h.player.exited()) {
+        if let Some(code) = self.hosts.iter_mut().find_map(|h| h.player.as_mut().and_then(|p| p.exited())) {
             log(&format!("mpv exited early with code {code}"));
             self.teardown();
             desktop::restore_static_wallpaper();
@@ -286,15 +305,17 @@ impl Engine {
     }
 
     fn set_paused(&mut self, paused: bool) {
-        for h in &self.hosts {
-            h.player.set_paused(paused);
+        for p in self.hosts.iter().filter_map(|h| h.player.as_ref()) {
+            p.set_paused(paused);
         }
         self.paused = paused && self.is_running();
     }
 
     fn teardown(&mut self) {
         for h in self.hosts.drain(..) {
-            h.player.kill();
+            if let Some(p) = h.player {
+                p.kill();
+            }
             desktop::destroy(desktop::to_hwnd(h.hwnd));
         }
     }
