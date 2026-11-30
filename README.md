@@ -74,4 +74,6 @@ Windows par `target\release\live-wallpaper.exe` ke saath [mpv](https://mpv.io/in
 - `build.rs` + `assets/app.ico`: exe me icon aur version info.
 - `src/app.rs`: Windows window setup, tray icon, aur UI ko asli engine se jodta hai.
 
+Startup card ka 😁 [Noto Emoji](https://github.com/googlefonts/noto-emoji) se hai (Apache License 2.0).
+
 mpv apne license (GPLv2+/LGPL) ke saath alag program ke roop me bundle hota hai.

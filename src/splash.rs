@@ -31,8 +31,8 @@ const STEPS: [(f32, &str); 5] = [
     (0.995, "Ready"),
 ];
 
-/// Shown at the foot of the startup card, followed by a painted 😁 (egui's emoji
-/// font is monochrome, so the face is drawn in colour instead).
+/// Shown at the foot of the startup card, followed by a colour 😁 image
+/// (egui's own emoji font is monochrome).
 pub const CREDIT: &str = "MADE BY SAMYAK BHADKE  ·  enjoy";
 
 const NAME_TOP: Color32 = Color32::from_rgb(255, 255, 255);
@@ -62,6 +62,7 @@ pub struct Splash {
     particles: Vec<Particle>,
     seed: u32,
     last_time: f64,
+    emoji: Option<TextureHandle>,
 }
 
 impl Default for Splash {
@@ -72,7 +73,7 @@ impl Default for Splash {
 
 impl Splash {
     pub fn new() -> Self {
-        Splash { start: None, attached: false, particles: Vec::new(), seed: 0x9E37_79B9, last_time: 0.0 }
+        Splash { start: None, attached: false, particles: Vec::new(), seed: 0x9E37_79B9, last_time: 0.0, emoji: None }
     }
 
     fn rand(&mut self) -> f32 {
@@ -175,12 +176,14 @@ impl Splash {
         let mut credit = painter.clone();
         credit.multiply_opacity(credit_in);
         let galley = credit.layout_no_wrap(CREDIT.to_owned(), FontId::proportional(13.0), NAME_TINT);
-        let face = 16.0;
+        let face = 19.0;
         let total = galley.size().x + 6.0 + face;
         let y = card.bottom() - 34.0 + 6.0 * (1.0 - credit_in);
         let left = card.center().x - total / 2.0;
         credit.galley(pos2(left, y - galley.size().y / 2.0), galley.clone(), NAME_TINT);
-        grin_face(&credit, pos2(left + galley.size().x + 6.0 + face / 2.0, y), face / 2.0);
+        let emoji = self.emoji.get_or_insert_with(|| load_emoji(ctx));
+        let emoji_rect = Rect::from_center_size(pos2(left + galley.size().x + 6.0 + face / 2.0, y), vec2(face, face));
+        credit.image(emoji.id(), emoji_rect, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
 
         // "Starting…" hint under the card, with a shadow so it reads on any wallpaper.
         let hint_alpha = (0.45 + 0.55 * (0.5 + 0.5 * (t as f32 * std::f32::consts::TAU / 1.8).sin())) * opacity;
@@ -365,32 +368,13 @@ fn progress_bar(painter: &Painter, card: Rect, progress: f32, t: f64) {
     theme::gradient_rect(&clipped, mid, white(90), Color32::TRANSPARENT);
 }
 
-/// A colourful "grinning face with smiling eyes" (😁), drawn with shapes.
-fn grin_face(painter: &Painter, c: egui::Pos2, r: f32) {
-    let yellow = Color32::from_rgb(255, 204, 77);
-    let brown = Color32::from_rgb(102, 69, 0);
-    painter.circle(c, r, yellow, Stroke::new(1.0_f32, Color32::from_rgb(230, 160, 30)));
-    // Smiling eyes: little upside-down "v" shapes.
-    let eye = Stroke::new(1.3_f32, brown);
-    for dx in [-0.38, 0.38] {
-        let e = c + vec2(dx * r, -0.22 * r);
-        painter.line_segment([e + vec2(-0.2 * r, 0.12 * r), e + vec2(0.0, -0.1 * r)], eye);
-        painter.line_segment([e + vec2(0.0, -0.1 * r), e + vec2(0.2 * r, 0.12 * r)], eye);
-    }
-    // Wide grin: a dark half-moon with a band of white teeth on top.
-    let mouth_c = c + vec2(0.0, 0.12 * r);
-    let (w, h) = (0.62 * r, 0.55 * r);
-    let half_moon = |shrink: f32| -> Vec<egui::Pos2> {
-        (0..=16)
-            .map(|i| {
-                let a = std::f32::consts::PI * i as f32 / 16.0;
-                mouth_c + vec2((w - shrink) * a.cos(), (h - shrink) * a.sin())
-            })
-            .collect()
-    };
-    painter.add(egui::Shape::convex_polygon(half_moon(0.0), brown, Stroke::NONE));
-    let teeth = Rect::from_min_max(mouth_c + vec2(-w + 0.12 * r, 0.04 * r), mouth_c + vec2(w - 0.12 * r, 0.24 * r));
-    painter.rect_filled(teeth, 1.0, Color32::WHITE);
+/// 😁 from Noto Color Emoji (Apache-2.0), pre-scaled so it stays crisp when small.
+fn load_emoji(ctx: &egui::Context) -> TextureHandle {
+    let img = image::load_from_memory(include_bytes!("../assets/grin.png"))
+        .map(|i| i.resize(40, 40, image::imageops::FilterType::Lanczos3).to_rgba8())
+        .unwrap_or_else(|_| image::RgbaImage::new(1, 1));
+    let size = [img.width() as usize, img.height() as usize];
+    ctx.load_texture("grin", egui::ColorImage::from_rgba_unmultiplied(size, img.as_raw()), egui::TextureOptions::LINEAR)
 }
 
 /// A horizontal gradient with fully rounded ends.
