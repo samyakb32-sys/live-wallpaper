@@ -150,14 +150,11 @@ impl<B: Backend> App<B> {
         }
     }
 
-    /// Grow from the splash card into the main window, keeping the same centre.
+    /// Switch from the splash to the main interface.
     fn enter_main(&mut self, ctx: &egui::Context) {
-        let center = ctx.input(|i| i.viewport().outer_rect).map(|r| r.center());
-        let size = vec2(MAIN_SIZE[0], MAIN_SIZE[1]);
-        ctx.send_viewport_cmd(ViewportCommand::InnerSize(size));
-        if let Some(c) = center {
-            ctx.send_viewport_cmd(ViewportCommand::OuterPosition(c - size / 2.0));
-        }
+        // The window already has the main size (the splash only drew in its middle),
+        // so nothing is resized or moved here: resizing a borderless transparent
+        // window left a white title-bar strip on Windows 10.
         self.backend.splash_done();
         // Restart the toast timer so the welcome message is seen in the main window.
         let now = ctx.input(|i| i.time);
@@ -1001,10 +998,11 @@ fn file_stem(path: &Path) -> String {
 
 /// Initial window settings: a small transparent window for the splash, or the main window.
 pub fn initial_viewport(with_splash: bool) -> egui::ViewportBuilder {
-    let size = if with_splash { splash::WINDOW_SIZE } else { MAIN_SIZE };
+    // Same size with or without the splash: the splash is drawn in the middle of a
+    // transparent window that then simply becomes the main window.
     egui::ViewportBuilder::default()
         .with_title(TITLE)
-        .with_inner_size(size)
+        .with_inner_size(MAIN_SIZE)
         .with_resizable(false)
         .with_decorations(false)
         .with_transparent(with_splash)

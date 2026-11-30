@@ -13,7 +13,6 @@ use eframe::egui::{
 
 use crate::theme::{self, ACCENT, ACCENT_2};
 
-pub const WINDOW_SIZE: [f32; 2] = [560.0, 520.0];
 
 const CARD_W: f32 = 432.0;
 const CARD_H: f32 = 396.0;
