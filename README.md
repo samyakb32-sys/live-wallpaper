@@ -34,6 +34,7 @@ Resolution badlo, monitor lagao/hatao, ya Explorer restart ho, toh wallpaper apn
 
   ![Startup](docs/splash.png)
 
+- **Add folder / drag & drop:** *Add folder* se poora folder chuno, uske andar (sub-folders samet) saare videos aur images ek saath library me aa jaate hain. Files ya folders ko seedha window me drag karke bhi daal sakte ho.
 - **Library:** saare wallpapers thumbnail cards ke grid me dikhte hain (videos ka thumbnail mpv se banta hai). Click karte hi wallpaper lag jata hai. Right-click karne par *Set as wallpaper*, *Show in folder* aur *Remove from library* milte hain.
 - **Now playing bar:** neeche chal rahe wallpaper ka preview, Fill / Fit / Stretch, aur Pause / Stop.
 - **Settings:** scaling, *Start with Windows* toggle, *Startup animation* toggle, video engine (mpv) ka status, aur *Clear library*.

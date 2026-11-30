@@ -43,6 +43,9 @@ impl Backend for FakeBackend {
     fn pick_files(&mut self) -> Vec<PathBuf> {
         Vec::new()
     }
+    fn pick_folder(&mut self) -> Option<PathBuf> {
+        None
+    }
     fn set_autostart(&mut self, _on: bool) -> Result<(), String> {
         Ok(())
     }
@@ -134,6 +137,8 @@ pub fn run() -> eframe::Result<()> {
             "--splash" => splash = true,
             "--at" => shoot_at = args.next().and_then(|v| v.parse().ok()),
             "--backdrop" => backdrop = args.next().map(PathBuf::from),
+            // A folder argument stands in for "Add folder".
+            f if Path::new(f).is_dir() => files.extend(crate::player::find_wallpapers(Path::new(f))),
             f => files.push(PathBuf::from(f)),
         }
     }

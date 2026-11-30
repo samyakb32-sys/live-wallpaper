@@ -39,6 +39,7 @@ pub trait Backend {
     fn set_paused(&mut self, paused: bool);
     fn state(&self) -> PlayState;
     fn pick_files(&mut self) -> Vec<PathBuf>;
+    fn pick_folder(&mut self) -> Option<PathBuf>;
     fn set_autostart(&mut self, on: bool) -> Result<(), String>;
     /// Called when the window is closed. Return true if the app keeps running in the tray.
     fn hide_to_tray(&mut self) -> bool;
@@ -195,18 +196,69 @@ impl<B: Backend> App<B> {
 
     fn add_files(&mut self, ctx: &egui::Context) {
         let files = self.backend.pick_files();
-        let Some(first) = files.first().cloned() else {
+        // Picking a single file usually means "use this one now".
+        if let [only] = files.as_slice() {
+            self.set_wallpaper(ctx, only.clone());
+        } else {
+            self.add_paths(ctx, files);
+        }
+    }
+
+    fn add_folder(&mut self, ctx: &egui::Context) {
+        if let Some(dir) = self.backend.pick_folder() {
+            self.add_paths(ctx, vec![dir]);
+        }
+    }
+
+    /// Add files and whole folders (searched recursively) to the library.
+    fn add_paths(&mut self, ctx: &egui::Context, paths: Vec<PathBuf>) {
+        if paths.is_empty() {
             return;
-        };
+        }
+        let mut files = Vec::new();
+        let mut folders = Vec::new();
+        for p in paths {
+            if p.is_dir() {
+                files.extend(player::find_wallpapers(&p));
+                folders.push(p);
+            } else if player::is_wallpaper_file(&p) {
+                files.push(p);
+            }
+        }
+        let before = self.config.library.len();
+        // Insert in reverse so the library shows them in name order, newest batch first.
         for f in files.iter().rev() {
             self.config.add_to_library(f.clone());
         }
-        // Adding a single file usually means "use this one now".
-        if files.len() == 1 {
-            self.set_wallpaper(ctx, first);
-        } else {
-            self.notify(ctx, format!("Added {} wallpapers to your library.", files.len()), false);
-            self.save(ctx);
+        let added = self.config.library.len() - before;
+        let from = match folders.as_slice() {
+            [one] => format!(" from \"{}\"", file_name(one)),
+            [] => String::new(),
+            _ => format!(" from {} folders", folders.len()),
+        };
+        let (msg, error) = match (files.len(), added) {
+            (0, _) => (format!("No videos or images found{from}."), true),
+            (_, 0) => (format!("Everything{from} is already in your library."), false),
+            (_, 1) => (format!("Added 1 wallpaper{from}."), false),
+            (_, n) => (format!("Added {n} wallpapers{from}."), false),
+        };
+        self.notify(ctx, msg, error);
+        self.save(ctx);
+    }
+
+    /// Files or folders dragged onto the window.
+    fn handle_drops(&mut self, ctx: &egui::Context) {
+        let dropped: Vec<PathBuf> = ctx.input(|i| i.raw.dropped_files.iter().filter_map(|f| f.path.clone()).collect());
+        if !dropped.is_empty() {
+            self.page = Page::Library;
+            self.add_paths(ctx, dropped);
+        }
+        if ctx.input(|i| !i.raw.hovered_files.is_empty()) {
+            let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::new("drop")));
+            let rect = ctx.screen_rect().shrink(10.0);
+            painter.rect(rect, 18.0, theme::with_alpha(BG, 225), Stroke::new(2.0_f32, ACCENT));
+            painter.text(rect.center() - vec2(0.0, 12.0), Align2::CENTER_CENTER, "Drop to add to your library", FontId::proportional(22.0), TEXT);
+            painter.text(rect.center() + vec2(0.0, 18.0), Align2::CENTER_CENTER, "Videos, images, or whole folders", FontId::proportional(14.0), MUTED);
         }
     }
 
@@ -235,6 +287,7 @@ impl<B: Backend> App<B> {
         if ctx.input(|i| i.viewport().close_requested()) && self.backend.hide_to_tray() {
             ctx.send_viewport_cmd(ViewportCommand::CancelClose);
         }
+        self.handle_drops(ctx);
         let state = self.backend.state();
         // The tray menu can stop the wallpaper behind our back; keep settings in sync.
         self.config.active = state.running;
@@ -409,9 +462,12 @@ impl<B: Backend> App<B> {
             });
             if add_button {
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let ctx = ui.ctx().clone();
                     if ui.add(theme::primary_button("+  Add wallpaper")).clicked() {
-                        let ctx = ui.ctx().clone();
                         self.add_files(&ctx);
+                    }
+                    if ui.add(theme::ghost_button("+  Add folder")).on_hover_text("Add every video and image in a folder").clicked() {
+                        self.add_folder(&ctx);
                     }
                 });
             }
@@ -569,10 +625,19 @@ impl<B: Backend> App<B> {
                 ui.label(RichText::new("No wallpapers yet").size(20.0).strong());
                 ui.label(RichText::new("Add a video (MP4, MKV, WebM, GIF…) or an image.\nIt fits every screen automatically.").color(MUTED));
                 ui.add_space(8.0);
-                if ui.add(theme::primary_button("+  Add your first wallpaper")).clicked() {
-                    let ctx = ui.ctx().clone();
-                    self.add_files(&ctx);
-                }
+                let ctx = ui.ctx().clone();
+                // Two buttons, centred together.
+                let width = 2.0 * 170.0 + 10.0;
+                ui.allocate_ui_with_layout(vec2(width, 36.0), Layout::left_to_right(Align::Center), |ui| {
+                    if ui.add(theme::primary_button("+  Add wallpapers").min_size(vec2(170.0, 34.0))).clicked() {
+                        self.add_files(&ctx);
+                    }
+                    if ui.add(theme::ghost_button("+  Add a folder").min_size(vec2(170.0, 34.0))).clicked() {
+                        self.add_folder(&ctx);
+                    }
+                });
+                ui.add_space(4.0);
+                ui.label(RichText::new("or drag files and folders into this window").color(MUTED).small());
             });
         });
     }

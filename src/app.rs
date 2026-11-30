@@ -140,6 +140,10 @@ impl Backend for WinBackend {
             .unwrap_or_default()
     }
 
+    fn pick_folder(&mut self) -> Option<PathBuf> {
+        rfd::FileDialog::new().set_title("Add a folder of wallpapers").pick_folder()
+    }
+
     fn set_autostart(&mut self, on: bool) -> Result<(), String> {
         config::set_autostart(on).map_err(|e| e.to_string())
     }

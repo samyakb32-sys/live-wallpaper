@@ -13,6 +13,45 @@ pub const PICKER_EXTS: &[&str] = &[
     "tif", "tiff", "jfif", "avif",
 ];
 
+/// Whether `path` looks like a video or image we can use as a wallpaper.
+pub fn is_wallpaper_file(path: &Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .map(|e| PICKER_EXTS.contains(&e.to_ascii_lowercase().as_str()))
+        .unwrap_or(false)
+}
+
+/// Every video and image inside `dir`, including sub-folders (up to a few levels
+/// deep), sorted by path. Hidden files and folders are skipped.
+pub fn find_wallpapers(dir: &Path) -> Vec<PathBuf> {
+    const MAX_DEPTH: usize = 6;
+    const MAX_FILES: usize = 5000;
+    let mut found = Vec::new();
+    let mut stack = vec![(dir.to_path_buf(), 0usize)];
+    while let Some((d, depth)) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(&d) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let hidden = path.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with('.'));
+            if hidden {
+                continue;
+            }
+            match entry.file_type() {
+                Ok(t) if t.is_dir() && depth < MAX_DEPTH => stack.push((path, depth + 1)),
+                Ok(t) if t.is_file() && is_wallpaper_file(&path) => found.push(path),
+                _ => {}
+            }
+            if found.len() >= MAX_FILES {
+                break;
+            }
+        }
+    }
+    found.sort();
+    found
+}
+
 pub fn is_image(path: &Path) -> bool {
     path.extension()
         .and_then(|e| e.to_str())
@@ -213,6 +252,23 @@ mod tests {
         assert!(!s.iter().any(|x| x.starts_with("--image-display-duration")));
         // The file comes last, after `--`, so names starting with '-' are safe.
         assert_eq!(&s[s.len() - 2..], &["--".to_string(), "rain.mp4".to_string()]);
+    }
+
+    #[test]
+    fn finds_wallpapers_in_folder_and_subfolders() {
+        let root = std::env::temp_dir().join(format!("lw-scan-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("nature/rain")).unwrap();
+        std::fs::create_dir_all(root.join(".hidden")).unwrap();
+        for f in ["b.MP4", "a.png", "notes.txt", "nature/rain/storm.webm", ".hidden/x.mp4", "nature/.y.jpg"] {
+            std::fs::write(root.join(f), b"x").unwrap();
+        }
+        let found: Vec<String> = find_wallpapers(&root)
+            .iter()
+            .map(|p| p.strip_prefix(&root).unwrap().to_string_lossy().replace('\\', "/"))
+            .collect();
+        assert_eq!(found, vec!["a.png", "b.MP4", "nature/rain/storm.webm"]);
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
