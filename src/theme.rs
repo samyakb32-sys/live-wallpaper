@@ -159,19 +159,27 @@ pub fn segmented<T: PartialEq + Copy>(ui: &mut Ui, current: &mut T, options: &[(
         .rounding(10.0)
         .inner_margin(Margin::same(3.0))
         .show(ui, |ui| {
+            // Each segment is at least SEGMENT_W wide, wider if its label needs it.
+            let font = TextStyle::Button.resolve(ui.style());
+            let widths: Vec<f32> = options
+                .iter()
+                .map(|(_, l)| {
+                    let text_w = ui.fonts(|f| f.layout_no_wrap(l.to_string(), font.clone(), MUTED).size().x);
+                    (text_w + 24.0).max(SEGMENT_W)
+                })
+                .collect();
             // Fixed-size, left-to-right box so it hugs its buttons in any parent layout.
-            let n = options.len() as f32;
-            let size = vec2(n * SEGMENT_W + (n - 1.0) * 2.0, 28.0);
+            let size = vec2(widths.iter().sum::<f32>() + (widths.len() as f32 - 1.0) * 2.0, 28.0);
             ui.allocate_ui_with_layout(size, egui::Layout::left_to_right(egui::Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 2.0;
-                for (value, label) in options {
+                for ((value, label), w) in options.iter().zip(&widths) {
                     let selected = *current == *value;
                     let text = RichText::new(*label).color(if selected { Color32::WHITE } else { MUTED });
                     let button = Button::new(text)
                         .fill(if selected { ACCENT } else { Color32::TRANSPARENT })
                         .stroke(Stroke::NONE)
                         .rounding(8.0)
-                        .min_size(vec2(SEGMENT_W, 28.0));
+                        .min_size(vec2(*w, 28.0));
                     if ui.add(button).clicked() && !selected {
                         *current = *value;
                         changed = true;

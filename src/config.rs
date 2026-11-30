@@ -21,6 +21,23 @@ pub struct Config {
     pub autostart: bool,
     /// Turn off the startup animation.
     pub skip_splash: bool,
+    /// Use the alternative way of attaching to the desktop (for PCs where the
+    /// standard one shows a black or missing wallpaper).
+    pub compat_mode: bool,
+}
+
+/// Everything that decides how a wallpaper is played.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PlayOptions {
+    pub fit: FitMode,
+    pub sound: bool,
+    pub compat_mode: bool,
+}
+
+impl Config {
+    pub fn play_options(&self) -> PlayOptions {
+        PlayOptions { fit: self.fit, sound: self.sound, compat_mode: self.compat_mode }
+    }
 }
 
 pub fn config_file() -> Option<PathBuf> {
@@ -105,6 +122,7 @@ mod tests {
             active: true,
             autostart: true,
             skip_splash: true,
+            compat_mode: true,
         };
         assert_eq!(Config::from_json(&c.to_json()), c);
     }

@@ -11,10 +11,9 @@ use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use tray_icon::menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem};
 use tray_icon::{MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
 
-use crate::config::{self, Config};
+use crate::config::{self, Config, PlayOptions};
 use crate::desktop;
 use crate::engine;
-use crate::fit::FitMode;
 use crate::icon;
 use crate::player::PICKER_EXTS;
 use crate::ui::{self, Backend, PlayState, TITLE};
@@ -55,6 +54,7 @@ pub fn run() -> eframe::Result<()> {
     if !single_instance() {
         return Ok(());
     }
+    crate::log::start(&format!("Live Wallpaper {} on {}", env!("CARGO_PKG_VERSION"), windows_version()));
     unsafe {
         use windows::Win32::UI::HiDpi::*;
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
@@ -116,8 +116,8 @@ struct WinBackend {
 }
 
 impl Backend for WinBackend {
-    fn apply(&mut self, path: &Path, fit: FitMode, sound: bool) -> Receiver<Result<(), String>> {
-        engine::apply(path, fit, sound)
+    fn apply(&mut self, path: &Path, opts: PlayOptions) -> Receiver<Result<(), String>> {
+        engine::apply(path, opts)
     }
 
     fn stop(&mut self) {
@@ -163,11 +163,31 @@ impl Backend for WinBackend {
         round_corners(self.hwnd);
     }
 
+    fn open_logs(&mut self) {
+        if let Some(dir) = crate::log::dir() {
+            let _ = std::fs::create_dir_all(&dir);
+            let _ = std::process::Command::new("explorer.exe").arg(dir).spawn();
+        }
+    }
+
     fn reveal(&mut self, path: &Path) {
         let _ = std::process::Command::new("explorer.exe")
             .raw_arg(format!("/select,\"{}\"", path.display()))
             .spawn();
     }
+}
+
+/// e.g. "Windows 11 24H2 (build 26100.2605)", read from the registry for the log.
+fn windows_version() -> String {
+    use winreg::enums::HKEY_LOCAL_MACHINE;
+    let Ok(key) = winreg::RegKey::predef(HKEY_LOCAL_MACHINE).open_subkey(r"SOFTWARE\Microsoft\Windows NT\CurrentVersion") else {
+        return "unknown Windows".into();
+    };
+    let get = |name: &str| key.get_value::<String, _>(name).unwrap_or_default();
+    let build = get("CurrentBuild");
+    let ubr: u32 = key.get_value("UBR").unwrap_or(0);
+    let name = if build.parse::<u32>().unwrap_or(0) >= 22000 { "Windows 11" } else { "Windows 10" };
+    format!("{name} {} (build {build}.{ubr})", get("DisplayVersion"))
 }
 
 /// Windows 11 rounded corners and a dark frame for our borderless window.

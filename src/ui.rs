@@ -10,7 +10,7 @@ use eframe::egui::{
     TextureOptions, ViewportCommand,
 };
 
-use crate::config::Config;
+use crate::config::{Config, PlayOptions};
 use crate::fit::FitMode;
 use crate::icon;
 use crate::player;
@@ -38,7 +38,7 @@ pub struct PlayState {
 /// Everything the UI needs from the operating system.
 pub trait Backend {
     /// Start a wallpaper without blocking the UI; the outcome arrives on the receiver.
-    fn apply(&mut self, path: &Path, fit: FitMode, sound: bool) -> Receiver<Result<(), String>>;
+    fn apply(&mut self, path: &Path, opts: PlayOptions) -> Receiver<Result<(), String>>;
     fn stop(&mut self);
     fn set_paused(&mut self, paused: bool);
     fn state(&self) -> PlayState;
@@ -52,6 +52,8 @@ pub trait Backend {
         Box::new(|| {})
     }
     fn reveal(&mut self, path: &Path);
+    /// Open the folder that holds the diagnostics logs.
+    fn open_logs(&mut self) {}
     /// The startup animation finished and the window became the main window.
     fn splash_done(&mut self) {}
 }
@@ -183,7 +185,7 @@ impl<B: Backend> App<B> {
 
     /// Hand the wallpaper to the background thread; [`Self::poll_pending`] reports back.
     fn start(&mut self, ctx: &egui::Context, path: PathBuf, welcome: bool, show_on_error: bool) {
-        let engine_result = self.backend.apply(&path, self.config.fit, self.config.sound);
+        let engine_result = self.backend.apply(&path, self.config.play_options());
         // A small relay thread wakes the UI as soon as the result is in, even if the
         // window is hidden in the tray (hidden windows don't run UI frames).
         let (tx, result) = std::sync::mpsc::channel();
@@ -252,6 +254,15 @@ impl<B: Backend> App<B> {
 
     fn set_fit(&mut self, ctx: &egui::Context, fit: FitMode) {
         self.config.fit = fit;
+        match (self.backend.state().running, self.config.path.clone()) {
+            (true, Some(path)) => self.set_wallpaper(ctx, path),
+            _ => self.save(ctx),
+        }
+    }
+
+    /// Switch between the standard and the compatibility way of attaching to the desktop.
+    fn set_compat(&mut self, ctx: &egui::Context, on: bool) {
+        self.config.compat_mode = on;
         match (self.backend.state().running, self.config.path.clone()) {
             (true, Some(path)) => self.set_wallpaper(ctx, path),
             _ => self.save(ctx),
@@ -768,6 +779,27 @@ impl<B: Backend> App<B> {
                     let mut on = self.config.sound;
                     if theme::toggle(ui, &mut on).changed() {
                         self.set_sound(&ctx, on);
+                    }
+                },
+            );
+            setting_row(
+                ui,
+                "Desktop layer",
+                "How the wallpaper attaches behind your icons. If it stays black or doesn't show up, try Compatibility.",
+                |ui| {
+                    let mut compat = self.config.compat_mode;
+                    if theme::segmented(ui, &mut compat, &[(false, "Standard"), (true, "Compatibility")]) {
+                        self.set_compat(&ctx, compat);
+                    }
+                },
+            );
+            setting_row(
+                ui,
+                "Troubleshooting",
+                "Logs about your Windows build, desktop layout and the video player. Send them if something goes wrong.",
+                |ui| {
+                    if ui.add(theme::ghost_button("Open log folder")).clicked() {
+                        self.backend.open_logs();
                     }
                 },
             );

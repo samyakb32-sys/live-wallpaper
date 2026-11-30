@@ -73,6 +73,9 @@ pub fn mpv_args(path: &Path, fit: FitMode, wid: isize, ipc_name: &str, sound: bo
         "--really-quiet",
         "--terminal=no",
         "--background-color=#000000",
+        // Classic (bit-blt) presentation: the flip model renders black inside the
+        // layered windows that the Windows 11 24H2 desktop requires.
+        "--d3d11-flip=no",
     ]
     .iter()
     .map(OsString::from)
@@ -165,13 +168,28 @@ mod win {
     }
 
     impl Player {
-        pub fn spawn(path: &Path, fit: FitMode, wid: isize, index: usize, sound: bool) -> Result<Self, String> {
+        pub fn spawn(
+            path: &Path,
+            fit: FitMode,
+            wid: isize,
+            index: usize,
+            sound: bool,
+            log_file: Option<&Path>,
+        ) -> Result<Self, String> {
             let pipe = format!(r"\\.\pipe\live-wallpaper-{}-{}", std::process::id(), index);
             let mpv = super::find_mpv().ok_or(
                 "mpv.exe was not found. Keep mpv.exe in the same folder as live-wallpaper.exe.",
             )?;
+            let mut args = super::mpv_args(path, fit, wid, &pipe, sound);
+            if let Some(log) = log_file {
+                // Options must come before the "--" that precedes the file name.
+                let mut opt = std::ffi::OsString::from("--log-file=");
+                opt.push(log.as_os_str());
+                args.insert(args.len() - 2, opt);
+            }
+            crate::log::log(&format!("mpv: {} (window {wid}, sound {sound})", mpv.display()));
             let child = super::no_window(&mut Command::new(&mpv))
-                .args(super::mpv_args(path, fit, wid, &pipe, sound))
+                .args(args)
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
                 .stderr(Stdio::null())
@@ -250,6 +268,7 @@ mod tests {
         assert!(s.contains(&"--panscan=1.0".to_string()));
         assert!(s.contains(&"--loop-file=inf".to_string()));
         assert!(s.contains(&"--no-audio".to_string()), "silent by default");
+        assert!(s.contains(&"--d3d11-flip=no".to_string()));
         assert!(!s.iter().any(|x| x.starts_with("--image-display-duration")));
         // The file comes last, after `--`, so names starting with '-' are safe.
         assert_eq!(&s[s.len() - 2..], &["--".to_string(), "rain.mp4".to_string()]);

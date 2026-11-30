@@ -7,6 +7,7 @@ mod config;
 mod fit;
 mod geometry;
 mod icon;
+mod log;
 mod player;
 mod splash;
 mod theme;

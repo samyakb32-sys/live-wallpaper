@@ -47,6 +47,11 @@ Resolution badlo, monitor lagao/hatao, ya Explorer restart ho, toh wallpaper apn
 
 Settings yahan save hoti hain: `%APPDATA%\live-wallpaper\config.json`.
 
+## Wallpaper kaala dikhe ya na dikhe
+
+1. **Settings → Desktop layer** me *Compatibility* chuno. Wallpaper turant naye tareeke se dobara lagega.
+2. Phir bhi na chale toh **Settings → Troubleshooting → Open log folder** kholo, aur `live-wallpaper.log` aur `mpv.log` bhejo. Inme Windows build, desktop layout aur video player ki jaankari hoti hai.
+
 ## Khud build karna
 
 ```bash

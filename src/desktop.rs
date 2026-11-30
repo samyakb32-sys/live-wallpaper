@@ -98,7 +98,9 @@ fn find_child(parent: Option<HWND>, after: Option<HWND>, class: PCWSTR) -> Optio
 }
 
 /// Ask Explorer to create the `WorkerW` layer behind the icons, then find it.
-pub fn find_parent() -> Option<Parent> {
+/// `compat`: on the 24H2 layout, go inside Explorer's own wallpaper layer
+/// (`WorkerW`) instead of slotting a layered window between it and the icons.
+pub fn find_parent(compat: bool) -> Option<Parent> {
     unsafe {
         let progman = FindWindowW(w!("Progman"), PCWSTR::null()).ok().filter(|h| !h.is_invalid())?;
         let mut result = 0usize;
@@ -118,6 +120,11 @@ pub fn find_parent() -> Option<Parent> {
         // Windows 11 24H2 and newer.
         if let Some(workerw) = find_child(Some(progman), None, w!("WorkerW")) {
             if let Some(defview) = find_child(Some(progman), None, w!("SHELLDLL_DefView")) {
+                if compat {
+                    crate::log::log("desktop layout: 24H2, compatibility mode (inside WorkerW)");
+                    return Some(Parent { hwnd: workerw, raised_desktop: None });
+                }
+                crate::log::log("desktop layout: 24H2, standard mode (layered, below icons)");
                 return Some(Parent { hwnd: progman, raised_desktop: Some((defview, workerw)) });
             }
         }
@@ -127,8 +134,10 @@ pub fn find_parent() -> Option<Parent> {
         let mut found = HWND::default();
         let _ = EnumWindows(Some(enum_toplevel), LPARAM(&mut found as *mut HWND as isize));
         if !found.is_invalid() {
+            crate::log::log("desktop layout: classic (WorkerW behind icons)");
             return Some(Parent { hwnd: found, raised_desktop: None });
         }
+        crate::log::log("desktop layout: unknown, falling back to Progman");
         Some(Parent { hwnd: progman, raised_desktop: None })
     }
 }
@@ -202,7 +211,10 @@ pub fn create_host(parent: &Parent, r: Rect) -> Result<HWND, String> {
         // The 24H2 desktop wants a layered child window. If Windows refuses that,
         // a plain child window still works on most builds, so try it before giving up.
         let hwnd = match parent.raised_desktop {
-            Some(_) => create(WS_EX_NOACTIVATE | WS_EX_LAYERED).or_else(|_| create(WS_EX_NOACTIVATE)),
+            Some(_) => create(WS_EX_NOACTIVATE | WS_EX_LAYERED).or_else(|e| {
+                crate::log::log(&format!("layered window refused ({}), using a plain one", e.message()));
+                create(WS_EX_NOACTIVATE)
+            }),
             None => create(WS_EX_NOACTIVATE),
         }
         .map_err(|e| {

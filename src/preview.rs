@@ -12,8 +12,7 @@ use std::sync::mpsc::{channel, Receiver};
 
 use eframe::egui;
 
-use crate::config::Config;
-use crate::fit::FitMode;
+use crate::config::{Config, PlayOptions};
 use crate::ui::{self, Backend, Page, PlayState};
 
 #[derive(Default)]
@@ -22,7 +21,7 @@ struct FakeBackend {
 }
 
 impl Backend for FakeBackend {
-    fn apply(&mut self, path: &Path, _fit: FitMode, _sound: bool) -> Receiver<Result<(), String>> {
+    fn apply(&mut self, path: &Path, _opts: PlayOptions) -> Receiver<Result<(), String>> {
         let (tx, rx) = channel();
         let result = if path.is_file() {
             self.state = Some(PlayState { running: true, paused: false, busy: false });

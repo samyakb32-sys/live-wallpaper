@@ -18,8 +18,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
     PM_NOREMOVE, PM_REMOVE, WM_APP,
 };
 
+use crate::config::PlayOptions;
 use crate::desktop;
-use crate::fit::FitMode;
+use crate::log::log;
 use crate::player::Player;
 
 /// What the UI can see about the wallpaper, updated by the wallpaper thread.
@@ -38,17 +39,17 @@ pub fn status() -> Status {
 }
 
 enum Cmd {
-    Apply { path: PathBuf, fit: FitMode, sound: bool, reply: Sender<Result<(), String>> },
+    Apply { path: PathBuf, opts: PlayOptions, reply: Sender<Result<(), String>> },
     Stop { done: Option<Sender<()>> },
     SetPaused(bool),
     TogglePause,
 }
 
 /// Start (or switch) the wallpaper. Returns at once; the result arrives on the receiver.
-pub fn apply(path: &Path, fit: FitMode, sound: bool) -> Receiver<Result<(), String>> {
+pub fn apply(path: &Path, opts: PlayOptions) -> Receiver<Result<(), String>> {
     let (reply, rx) = channel();
     set_status(|s| s.busy = true);
-    send(Cmd::Apply { path: path.to_owned(), fit, sound, reply });
+    send(Cmd::Apply { path: path.to_owned(), opts, reply });
     rx
 }
 
@@ -137,8 +138,11 @@ fn handle(cmd: Cmd) {
             return;
         };
         match cmd {
-            Cmd::Apply { path, fit, sound, reply } => {
-                let result = engine.apply(&path, fit, sound);
+            Cmd::Apply { path, opts, reply } => {
+                let result = engine.apply(&path, opts);
+                if let Err(e) = &result {
+                    log(&format!("apply failed: {e}"));
+                }
                 publish(&engine, false);
                 let _ = reply.send(result);
             }
@@ -198,9 +202,10 @@ pub fn reapply() {
         let Ok(mut engine) = cell.try_borrow_mut() else {
             return;
         };
-        if let Some((path, fit, sound)) = engine.current.clone() {
+        if let Some((path, opts)) = engine.current.clone() {
+            log("screen layout or Explorer changed: re-attaching");
             let paused = engine.paused;
-            if engine.apply(&path, fit, sound).is_ok() && paused {
+            if engine.apply(&path, opts).is_ok() && paused {
                 engine.set_paused(true);
             }
             publish(&engine, false);
@@ -217,7 +222,7 @@ struct Host {
 
 struct Engine {
     hosts: Vec<Host>,
-    current: Option<(PathBuf, FitMode, bool)>,
+    current: Option<(PathBuf, PlayOptions)>,
     paused: bool,
 }
 
@@ -230,19 +235,25 @@ impl Engine {
         !self.hosts.is_empty()
     }
 
-    fn apply(&mut self, path: &Path, fit: FitMode, sound: bool) -> Result<(), String> {
+    fn apply(&mut self, path: &Path, opts: PlayOptions) -> Result<(), String> {
         if !path.is_file() {
             return Err(format!("File not found: {}", path.display()));
         }
+        log(&format!("apply {} {:?}", path.display(), opts));
         self.teardown();
         desktop::init()?;
-        let parent = desktop::find_parent().ok_or("Could not find the desktop window. Is Explorer running?")?;
+        let parent = desktop::find_parent(opts.compat_mode)
+            .ok_or("Could not find the desktop window. Is Explorer running?")?;
         let origin = desktop::window_origin(parent.hwnd);
+        let monitors = desktop::monitors();
+        log(&format!("parent origin {origin:?}, monitors {monitors:?}"));
+        let mpv_log = crate::log::dir().map(|d| d.join("mpv.log"));
 
-        for (i, monitor) in desktop::monitors().into_iter().enumerate() {
+        for (i, monitor) in monitors.into_iter().enumerate() {
             let hwnd = desktop::create_host(&parent, monitor.relative_to(origin))?;
-            // Only the first screen plays audio, otherwise it would echo once per monitor.
-            match Player::spawn(path, fit, desktop::from_hwnd(hwnd), i, sound && i == 0) {
+            // Only the first screen plays audio (otherwise it echoes) and writes the mpv log.
+            let log_file = if i == 0 { mpv_log.as_deref() } else { None };
+            match Player::spawn(path, opts.fit, desktop::from_hwnd(hwnd), i, opts.sound && i == 0, log_file) {
                 Ok(player) => self.hosts.push(Host { hwnd: desktop::from_hwnd(hwnd), player }),
                 Err(e) => {
                     desktop::destroy(hwnd);
@@ -254,13 +265,15 @@ impl Engine {
 
         // Catch files mpv can't open instead of silently showing a black screen.
         pump_for(Duration::from_millis(500));
-        if self.hosts.iter_mut().any(|h| h.player.exited().is_some()) {
+        if let Some(code) = self.hosts.iter_mut().find_map(|h| h.player.exited()) {
+            log(&format!("mpv exited early with code {code}"));
             self.teardown();
             desktop::restore_static_wallpaper();
             return Err("This file could not be played. The format may be unsupported or the file may be damaged.".into());
         }
 
-        self.current = Some((path.to_owned(), fit, sound));
+        log("wallpaper running");
+        self.current = Some((path.to_owned(), opts));
         self.paused = false;
         Ok(())
     }
