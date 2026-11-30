@@ -38,7 +38,7 @@ pub struct PlayState {
 /// Everything the UI needs from the operating system.
 pub trait Backend {
     /// Start a wallpaper without blocking the UI; the outcome arrives on the receiver.
-    fn apply(&mut self, path: &Path, fit: FitMode) -> Receiver<Result<(), String>>;
+    fn apply(&mut self, path: &Path, fit: FitMode, sound: bool) -> Receiver<Result<(), String>>;
     fn stop(&mut self);
     fn set_paused(&mut self, paused: bool);
     fn state(&self) -> PlayState;
@@ -183,7 +183,7 @@ impl<B: Backend> App<B> {
 
     /// Hand the wallpaper to the background thread; [`Self::poll_pending`] reports back.
     fn start(&mut self, ctx: &egui::Context, path: PathBuf, welcome: bool, show_on_error: bool) {
-        let engine_result = self.backend.apply(&path, self.config.fit);
+        let engine_result = self.backend.apply(&path, self.config.fit, self.config.sound);
         // A small relay thread wakes the UI as soon as the result is in, even if the
         // window is hidden in the tray (hidden windows don't run UI frames).
         let (tx, result) = std::sync::mpsc::channel();
@@ -228,6 +228,8 @@ impl<B: Backend> App<B> {
                 let name = file_name(&p.path);
                 let msg = if p.welcome {
                     format!("Welcome back. {name} is playing behind your icons.")
+                } else if self.config.sound && !player::is_image(&p.path) {
+                    format!("Wallpaper set with sound: {name}")
                 } else {
                     format!("Wallpaper set: {name}")
                 };
@@ -253,6 +255,20 @@ impl<B: Backend> App<B> {
         match (self.backend.state().running, self.config.path.clone()) {
             (true, Some(path)) => self.set_wallpaper(ctx, path),
             _ => self.save(ctx),
+        }
+    }
+
+    /// Turn the wallpaper's audio on or off, restarting it if it is playing.
+    fn set_sound(&mut self, ctx: &egui::Context, on: bool) {
+        self.config.sound = on;
+        match (self.backend.state().running, self.config.path.clone()) {
+            // The "Wallpaper set" message that follows mentions the sound.
+            (true, Some(path)) => self.set_wallpaper(ctx, path),
+            _ => {
+                self.save(ctx);
+                let msg = if on { "Sound on. Wallpapers will play their audio." } else { "Sound off. Wallpapers will be silent." };
+                self.notify(ctx, msg, false);
+            }
         }
     }
 
@@ -482,6 +498,8 @@ impl<B: Backend> App<B> {
                                 }
                             }
                             ui.vertical(|ui| {
+                                // Fixed width so the controls on the right never cover the name.
+                                ui.set_width(160.0);
                                 ui.add_space(4.0);
                                 let label = match (state.running, state.paused) {
                                     _ if loading => "SETTING WALLPAPER…",
@@ -514,6 +532,10 @@ impl<B: Backend> App<B> {
                                 let mut fit = self.config.fit;
                                 if fit_selector(ui, &mut fit) {
                                     self.set_fit(ctx, fit);
+                                }
+                                if sound_button(ui, self.config.sound).clicked() {
+                                    let on = !self.config.sound;
+                                    self.set_sound(ctx, on);
                                 }
                             });
                         });
@@ -738,6 +760,17 @@ impl<B: Backend> App<B> {
                     }
                 },
             );
+            setting_row(
+                ui,
+                "Wallpaper sound",
+                "Play the video's audio. Off by default; with several screens only the main one plays sound.",
+                |ui| {
+                    let mut on = self.config.sound;
+                    if theme::toggle(ui, &mut on).changed() {
+                        self.set_sound(&ctx, on);
+                    }
+                },
+            );
             setting_row(ui, "Startup animation", "Play the intro animation when the app opens.", |ui| {
                 let mut on = !self.config.skip_splash;
                 if theme::toggle(ui, &mut on).changed() {
@@ -864,6 +897,44 @@ fn nav_item(ui: &mut egui::Ui, icon: &str, label: &str, selected: bool) -> egui:
     painter.text(pos2(rect.left() + 18.0, rect.center().y), Align2::LEFT_CENTER, icon, FontId::proportional(16.0), color);
     painter.text(pos2(rect.left() + 46.0, rect.center().y), Align2::LEFT_CENTER, label, FontId::proportional(14.5), color);
     resp
+}
+
+/// Speaker toggle for the wallpaper's audio: a drawn speaker with waves when on
+/// (on an accent background) and a cross when muted.
+fn sound_button(ui: &mut egui::Ui, on: bool) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(vec2(44.0, 34.0), Sense::click());
+    let hover = ui.ctx().animate_bool(resp.id, resp.hovered());
+    let painter = ui.painter();
+    let fill = if on { theme::mix(ACCENT, Color32::from_rgb(139, 92, 246), hover) } else { theme::mix(SURFACE_2, theme::SURFACE_3, hover) };
+    painter.rect_filled(rect, 10.0, fill);
+    let fg = if on { Color32::WHITE } else { theme::mix(MUTED, TEXT, hover) };
+
+    // Speaker: a small box plus a cone.
+    let c = pos2(rect.center().x - 4.0, rect.center().y);
+    painter.rect_filled(Rect::from_center_size(c - vec2(4.0, 0.0), vec2(4.0, 6.0)), 1.0, fg);
+    painter.add(egui::Shape::convex_polygon(
+        vec![c + vec2(-2.0, -3.0), c + vec2(3.0, -7.0), c + vec2(3.0, 7.0), c + vec2(-2.0, 3.0)],
+        fg,
+        Stroke::NONE,
+    ));
+    let stroke = Stroke::new(1.6_f32, fg);
+    if on {
+        for r in [5.0_f32, 9.0] {
+            let pts: Vec<_> = (0..=10)
+                .map(|i| {
+                    let a = -0.8 + 1.6 * i as f32 / 10.0;
+                    c + vec2(3.0 + r * a.cos(), r * a.sin())
+                })
+                .collect();
+            painter.add(egui::Shape::line(pts, stroke));
+        }
+    } else {
+        let x = c + vec2(10.0, 0.0);
+        painter.line_segment([x + vec2(-3.5, -3.5), x + vec2(3.5, 3.5)], stroke);
+        painter.line_segment([x + vec2(-3.5, 3.5), x + vec2(3.5, -3.5)], stroke);
+    }
+    let tip = if on { "Wallpaper audio is on. Click to mute." } else { "Wallpaper is silent. Click to play its audio." };
+    resp.on_hover_text(tip)
 }
 
 fn fit_selector(ui: &mut egui::Ui, fit: &mut FitMode) -> bool {

@@ -22,7 +22,7 @@ struct FakeBackend {
 }
 
 impl Backend for FakeBackend {
-    fn apply(&mut self, path: &Path, _fit: FitMode) -> Receiver<Result<(), String>> {
+    fn apply(&mut self, path: &Path, _fit: FitMode, _sound: bool) -> Receiver<Result<(), String>> {
         let (tx, rx) = channel();
         let result = if path.is_file() {
             self.state = Some(PlayState { running: true, paused: false, busy: false });
@@ -123,6 +123,7 @@ pub fn run() -> eframe::Result<()> {
     let mut screenshot = None;
     let mut shoot_at = None;
     let mut splash = false;
+    let mut sound = false;
     let mut backdrop: Option<PathBuf> = None;
     let mut files = Vec::new();
     let mut args = std::env::args().skip(1);
@@ -140,13 +141,14 @@ pub fn run() -> eframe::Result<()> {
             "--splash" => splash = true,
             "--at" => shoot_at = args.next().and_then(|v| v.parse().ok()),
             "--backdrop" => backdrop = args.next().map(PathBuf::from),
+            "--sound" => sound = true,
             // A folder argument stands in for "Add folder".
             f if Path::new(f).is_dir() => files.extend(crate::player::find_wallpapers(Path::new(f))),
             f => files.push(PathBuf::from(f)),
         }
     }
 
-    let mut config = Config::default();
+    let mut config = Config { sound, ..Config::default() };
     for f in files.iter().rev() {
         config.add_to_library(f.clone());
     }

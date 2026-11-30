@@ -116,8 +116,8 @@ struct WinBackend {
 }
 
 impl Backend for WinBackend {
-    fn apply(&mut self, path: &Path, fit: FitMode) -> Receiver<Result<(), String>> {
-        engine::apply(path, fit)
+    fn apply(&mut self, path: &Path, fit: FitMode, sound: bool) -> Receiver<Result<(), String>> {
+        engine::apply(path, fit, sound)
     }
 
     fn stop(&mut self) {

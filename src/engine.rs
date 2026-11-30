@@ -38,17 +38,17 @@ pub fn status() -> Status {
 }
 
 enum Cmd {
-    Apply { path: PathBuf, fit: FitMode, reply: Sender<Result<(), String>> },
+    Apply { path: PathBuf, fit: FitMode, sound: bool, reply: Sender<Result<(), String>> },
     Stop { done: Option<Sender<()>> },
     SetPaused(bool),
     TogglePause,
 }
 
 /// Start (or switch) the wallpaper. Returns at once; the result arrives on the receiver.
-pub fn apply(path: &Path, fit: FitMode) -> Receiver<Result<(), String>> {
+pub fn apply(path: &Path, fit: FitMode, sound: bool) -> Receiver<Result<(), String>> {
     let (reply, rx) = channel();
     set_status(|s| s.busy = true);
-    send(Cmd::Apply { path: path.to_owned(), fit, reply });
+    send(Cmd::Apply { path: path.to_owned(), fit, sound, reply });
     rx
 }
 
@@ -137,8 +137,8 @@ fn handle(cmd: Cmd) {
             return;
         };
         match cmd {
-            Cmd::Apply { path, fit, reply } => {
-                let result = engine.apply(&path, fit);
+            Cmd::Apply { path, fit, sound, reply } => {
+                let result = engine.apply(&path, fit, sound);
                 publish(&engine, false);
                 let _ = reply.send(result);
             }
@@ -198,9 +198,9 @@ pub fn reapply() {
         let Ok(mut engine) = cell.try_borrow_mut() else {
             return;
         };
-        if let Some((path, fit)) = engine.current.clone() {
+        if let Some((path, fit, sound)) = engine.current.clone() {
             let paused = engine.paused;
-            if engine.apply(&path, fit).is_ok() && paused {
+            if engine.apply(&path, fit, sound).is_ok() && paused {
                 engine.set_paused(true);
             }
             publish(&engine, false);
@@ -217,7 +217,7 @@ struct Host {
 
 struct Engine {
     hosts: Vec<Host>,
-    current: Option<(PathBuf, FitMode)>,
+    current: Option<(PathBuf, FitMode, bool)>,
     paused: bool,
 }
 
@@ -230,7 +230,7 @@ impl Engine {
         !self.hosts.is_empty()
     }
 
-    fn apply(&mut self, path: &Path, fit: FitMode) -> Result<(), String> {
+    fn apply(&mut self, path: &Path, fit: FitMode, sound: bool) -> Result<(), String> {
         if !path.is_file() {
             return Err(format!("File not found: {}", path.display()));
         }
@@ -241,7 +241,8 @@ impl Engine {
 
         for (i, monitor) in desktop::monitors().into_iter().enumerate() {
             let hwnd = desktop::create_host(&parent, monitor.relative_to(origin))?;
-            match Player::spawn(path, fit, desktop::from_hwnd(hwnd), i) {
+            // Only the first screen plays audio, otherwise it would echo once per monitor.
+            match Player::spawn(path, fit, desktop::from_hwnd(hwnd), i, sound && i == 0) {
                 Ok(player) => self.hosts.push(Host { hwnd: desktop::from_hwnd(hwnd), player }),
                 Err(e) => {
                     desktop::destroy(hwnd);
@@ -259,7 +260,7 @@ impl Engine {
             return Err("This file could not be played. The format may be unsupported or the file may be damaged.".into());
         }
 
-        self.current = Some((path.to_owned(), fit));
+        self.current = Some((path.to_owned(), fit, sound));
         self.paused = false;
         Ok(())
     }

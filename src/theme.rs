@@ -149,7 +149,7 @@ pub fn toggle(ui: &mut Ui, on: &mut bool) -> Response {
     resp
 }
 
-const SEGMENT_W: f32 = 72.0;
+const SEGMENT_W: f32 = 62.0;
 
 /// A row of options where exactly one is selected. Returns true when it changed.
 pub fn segmented<T: PartialEq + Copy>(ui: &mut Ui, current: &mut T, options: &[(T, &str)]) -> bool {

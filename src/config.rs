@@ -14,6 +14,8 @@ pub struct Config {
     /// Every wallpaper the user has added, shown as cards in the Library.
     pub library: Vec<PathBuf>,
     pub fit: FitMode,
+    /// Play the video's audio (off by default: wallpapers are silent).
+    pub sound: bool,
     /// Whether the live wallpaper was running when the app last changed state.
     pub active: bool,
     pub autostart: bool,
@@ -99,6 +101,7 @@ mod tests {
             path: Some(PathBuf::from(r"C:\Videos\rain.mp4")),
             library: vec![PathBuf::from(r"C:\Videos\rain.mp4")],
             fit: FitMode::Fit,
+            sound: true,
             active: true,
             autostart: true,
             skip_splash: true,

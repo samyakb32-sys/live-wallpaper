@@ -59,12 +59,11 @@ pub fn is_image(path: &Path) -> bool {
         .unwrap_or(false)
 }
 
-/// Full mpv command line for playing `path` inside window `wid`.
-pub fn mpv_args(path: &Path, fit: FitMode, wid: isize, ipc_name: &str) -> Vec<OsString> {
+/// Full mpv command line for playing `path` inside window `wid`, with or without its audio.
+pub fn mpv_args(path: &Path, fit: FitMode, wid: isize, ipc_name: &str, sound: bool) -> Vec<OsString> {
     let mut args: Vec<OsString> = [
         "--no-config",
         "--loop-file=inf",
-        "--no-audio",
         "--no-osc",
         "--osd-level=0",
         "--no-input-default-bindings",
@@ -79,6 +78,7 @@ pub fn mpv_args(path: &Path, fit: FitMode, wid: isize, ipc_name: &str) -> Vec<Os
     .map(OsString::from)
     .collect();
 
+    args.push(if sound { "--volume=100" } else { "--no-audio" }.into());
     if is_image(path) {
         args.push("--image-display-duration=inf".into());
     }
@@ -165,13 +165,13 @@ mod win {
     }
 
     impl Player {
-        pub fn spawn(path: &Path, fit: FitMode, wid: isize, index: usize) -> Result<Self, String> {
+        pub fn spawn(path: &Path, fit: FitMode, wid: isize, index: usize, sound: bool) -> Result<Self, String> {
             let pipe = format!(r"\\.\pipe\live-wallpaper-{}-{}", std::process::id(), index);
             let mpv = super::find_mpv().ok_or(
                 "mpv.exe was not found. Keep mpv.exe in the same folder as live-wallpaper.exe.",
             )?;
             let child = super::no_window(&mut Command::new(&mpv))
-                .args(super::mpv_args(path, fit, wid, &pipe))
+                .args(super::mpv_args(path, fit, wid, &pipe, sound))
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
                 .stderr(Stdio::null())
@@ -244,11 +244,12 @@ mod tests {
     #[test]
     fn video_args_fill() {
         let p = PathBuf::from("rain.mp4");
-        let a = mpv_args(&p, FitMode::Fill, 1234, r"\\.\pipe\x");
+        let a = mpv_args(&p, FitMode::Fill, 1234, r"\\.\pipe\x", false);
         let s: Vec<String> = a.iter().map(|o| o.to_string_lossy().into_owned()).collect();
         assert!(s.contains(&"--wid=1234".to_string()));
         assert!(s.contains(&"--panscan=1.0".to_string()));
         assert!(s.contains(&"--loop-file=inf".to_string()));
+        assert!(s.contains(&"--no-audio".to_string()), "silent by default");
         assert!(!s.iter().any(|x| x.starts_with("--image-display-duration")));
         // The file comes last, after `--`, so names starting with '-' are safe.
         assert_eq!(&s[s.len() - 2..], &["--".to_string(), "rain.mp4".to_string()]);
@@ -272,6 +273,14 @@ mod tests {
     }
 
     #[test]
+    fn sound_keeps_the_audio_track() {
+        let a = mpv_args(Path::new("rain.mp4"), FitMode::Fill, 1, "p", true);
+        let s: Vec<String> = a.iter().map(|o| o.to_string_lossy().into_owned()).collect();
+        assert!(!s.contains(&"--no-audio".to_string()));
+        assert!(s.contains(&"--volume=100".to_string()));
+    }
+
+    #[test]
     fn thumbnail_args_write_one_png() {
         let a = thumbnail_args(Path::new("v.mp4"), Path::new("/tmp/out"));
         let s: Vec<String> = a.iter().map(|o| o.to_string_lossy().into_owned()).collect();
@@ -282,7 +291,7 @@ mod tests {
 
     #[test]
     fn image_args_stay_forever() {
-        let a = mpv_args(Path::new("sky.png"), FitMode::Fit, 1, "p");
+        let a = mpv_args(Path::new("sky.png"), FitMode::Fit, 1, "p", false);
         let s: Vec<String> = a.iter().map(|o| o.to_string_lossy().into_owned()).collect();
         assert!(s.contains(&"--image-display-duration=inf".to_string()));
         assert!(s.contains(&"--panscan=0".to_string()));
