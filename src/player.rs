@@ -82,6 +82,8 @@ pub fn mpv_args(path: &Path, fit: FitMode, wid: isize, ipc_name: &str, sound: bo
         "--audio-file-auto=no",
         "--ytdl=no",
         "--load-stats-overlay=no",
+        // It's a wallpaper, not a movie: don't keep the screen awake or block sleep.
+        "--stop-screensaver=no",
         // Smooth: keep ~10 s of video in memory (capped at 64 MiB) instead of mpv's
         // ~1 s default for local files, so a busy disk while an app opens can't
         // starve playback. Normal priority, so a CPU spike doesn't freeze it.
@@ -112,6 +114,12 @@ pub fn mpv_args(path: &Path, fit: FitMode, wid: isize, ipc_name: &str, sound: bo
     args
 }
 
+/// Whether an `mpv --list-options` listing contains `--name`.
+pub fn listing_has_option(listing: &str, name: &str) -> bool {
+    let flag = format!("--{name}");
+    listing.lines().any(|l| l.split_whitespace().next() == Some(flag.as_str()))
+}
+
 /// mpv options that save a single frame of `path` as a PNG into `out_dir`.
 pub fn thumbnail_args(path: &Path, out_dir: &Path) -> Vec<OsString> {
     let mut args: Vec<OsString> = [
@@ -124,6 +132,7 @@ pub fn thumbnail_args(path: &Path, out_dir: &Path) -> Vec<OsString> {
         "--vo-image-format=png",
         "--really-quiet",
         "--terminal=no",
+        "--stop-screensaver=no",
     ]
     .iter()
     .map(OsString::from)
@@ -161,7 +170,7 @@ pub fn no_window(cmd: &mut std::process::Command) -> &mut std::process::Command 
 }
 
 #[cfg(windows)]
-pub use self::win::Player;
+pub use self::win::{mpv_has_option, Player};
 
 #[cfg(windows)]
 mod win {
@@ -201,6 +210,12 @@ mod win {
                 "mpv.exe was not found. Keep mpv.exe in the same folder as live-wallpaper.exe.",
             )?;
             let mut args = super::mpv_args(path, fit, wid, &pipe, sound, layered);
+            // Don't announce the wallpaper to Windows as playing media (the "Now playing"
+            // session that media widgets such as Hitodama read). Only newer mpv builds
+            // know this option, and an unknown option would stop mpv, so ask first.
+            if mpv_has_option(&mpv, "media-controls") {
+                args.insert(args.len() - 2, "--media-controls=no".into());
+            }
             if let Some(log) = log_file {
                 // Options must come before the "--" that precedes the file name.
                 let mut opt = std::ffi::OsString::from("--log-file=");
@@ -235,6 +250,21 @@ mod win {
             let _ = self.child.kill();
             let _ = self.child.wait();
         }
+    }
+
+    /// Whether this mpv build understands `--name` (its option list is read once).
+    pub fn mpv_has_option(mpv: &Path, name: &str) -> bool {
+        static LISTING: OnceLock<String> = OnceLock::new();
+        let listing = LISTING.get_or_init(|| {
+            super::no_window(&mut Command::new(mpv))
+                .args(["--no-config", "--list-options"])
+                .stdin(Stdio::null())
+                .stderr(Stdio::null())
+                .output()
+                .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+                .unwrap_or_default()
+        });
+        super::listing_has_option(listing, name)
     }
 
     /// Put mpv in a job object that is killed when our process ends, so a crash
@@ -322,6 +352,21 @@ mod tests {
         assert!(!s.contains(&"--no-audio".to_string()));
         assert!(s.contains(&"--volume=100".to_string()));
         assert!(s.contains(&"--d3d11-flip=no".to_string()), "layered window");
+    }
+
+    #[test]
+    fn wallpaper_never_keeps_the_screen_awake() {
+        let a = mpv_args(Path::new("rain.mp4"), FitMode::Fill, 1, "p", false, false);
+        assert!(a.iter().any(|o| o == "--stop-screensaver=no"));
+    }
+
+    #[test]
+    fn reads_options_from_mpv_listing() {
+        let listing = "Options:\n\n --media-controls                 Choices: yes player no (default: player)\n --stop-screensaver               Choices: no yes always (default: yes)\n";
+        assert!(listing_has_option(listing, "media-controls"));
+        assert!(listing_has_option(listing, "stop-screensaver"));
+        assert!(!listing_has_option(listing, "media"), "whole names only");
+        assert!(!listing_has_option("", "media-controls"));
     }
 
     #[test]

@@ -115,8 +115,13 @@ fn video_frame(path: &Path) -> Option<DynamicImage> {
     let _ = std::fs::remove_dir_all(&tmp);
     std::fs::create_dir_all(&tmp).ok()?;
 
+    let mut args = player::thumbnail_args(path, &tmp);
+    if player::mpv_has_option(&mpv, "media-controls") {
+        // Keep thumbnail grabs out of Windows' "Now playing" too.
+        args.insert(args.len() - 2, "--media-controls=no".into());
+    }
     let mut cmd = Command::new(mpv);
-    cmd.args(player::thumbnail_args(path, &tmp));
+    cmd.args(args);
     player::no_window(&mut cmd).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
 
     let frame = run_with_timeout(&mut cmd, Duration::from_secs(15))
