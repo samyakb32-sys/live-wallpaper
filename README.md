@@ -6,6 +6,12 @@ A tiny Rust app that sets a looping video or a still image as your Windows deskt
 
 ![Library](docs/library.png)
 
+## Download
+
+**[⬇ LiveWallpaper-Setup.exe](https://github.com/samyakb32-sys/live-wallpaper/releases/latest/download/LiveWallpaper-Setup.exe)** (hamesha sabse naya version), ya saari files [Releases](https://github.com/samyakb32-sys/live-wallpaper/releases/latest) page pe.
+
+Naya version publish karna: GitHub pe **Actions → Build Windows app → Run workflow**, **publish** tick karo, **Run workflow** dabao. Version `Cargo.toml` se liya jaata hai, aur usi version ko dobara publish karne par uski files badal jaati hain.
+
 ## Install
 
 **Installer (recommended):** `LiveWallpaper-Setup-<version>.exe` download karke chalao. Yeh app ko install karta hai, **Start menu** aur **Desktop** pe shortcut lagata hai, aur Windows Settings → Apps me uninstall ka option deta hai. Admin password nahi maangta (sirf aapke user ke liye install hota hai).

@@ -4,7 +4,14 @@ on:
   push:
     branches: ["**"]
     tags: ["v*"]
+  # Actions tab -> "Build Windows app" -> Run workflow. Tick "publish" to put the
+  # build on the Releases page for everyone to download.
   workflow_dispatch:
+    inputs:
+      publish:
+        description: "Publish a release (version from Cargo.toml) with the Setup and the zip"
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -55,11 +62,16 @@ jobs:
           path: dist/LiveWallpaper
 
       - name: Build installer
+        id: installer
         shell: bash
         run: |
           version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          echo "version=$version" >> "$GITHUB_OUTPUT"
           choco install innosetup -y --no-progress >/dev/null
           "/c/Program Files (x86)/Inno Setup 6/ISCC.exe" "//DAppVersion=$version" installer/live-wallpaper.iss
+          # Same name in every release, so ".../releases/latest/download/LiveWallpaper-Setup.exe"
+          # always gives the newest version.
+          cp "dist/LiveWallpaper-Setup-$version.exe" LiveWallpaper-Setup.exe
           ls dist
 
       - uses: actions/upload-artifact@v4
@@ -67,10 +79,17 @@ jobs:
           name: LiveWallpaper-Setup
           path: dist/LiveWallpaper-Setup-*.exe
 
-      - name: Publish release (on version tags)
-        if: startsWith(github.ref, 'refs/tags/v')
+      - name: Publish release
+        if: startsWith(github.ref, 'refs/tags/v') || inputs.publish
         uses: softprops/action-gh-release@v2
         with:
+          tag_name: v${{ steps.installer.outputs.version }}
+          target_commitish: ${{ github.sha }}
+          name: Live Wallpaper v${{ steps.installer.outputs.version }}
+          body_path: .github/release-notes.md
+          make_latest: true
+          # Re-publishing the same version replaces its files.
+          overwrite_files: true
           files: |
+            LiveWallpaper-Setup.exe
             LiveWallpaper-windows-x64.zip
-            dist/LiveWallpaper-Setup-*.exe
