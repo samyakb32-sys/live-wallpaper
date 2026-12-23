@@ -32,6 +32,10 @@ jobs:
           gh release download --repo shinchiro/mpv-winbuild-cmake --pattern "mpv-x86_64-2*.7z" --output mpv.7z
           7z x mpv.7z -ompv-extract >/dev/null
           cp mpv-extract/mpv.exe mpv-extract/mpv.com target/release/
+          # mpv needs the Vulkan loader to start, which PCs with older graphics drivers lack.
+          curl -sSfL -o vulkan.zip https://sdk.lunarg.com/sdk/download/latest/windows/vulkan-runtime-components.zip
+          7z e vulkan.zip -ovulkan "*/x64/vulkan-1.dll" "*/VulkanRT-License.txt" >/dev/null
+          cp vulkan/vulkan-1.dll target/release/
           # The runners have no graphics card; Mesa lets the app's window (OpenGL) open.
           gh release download --repo pal1000/mesa-dist-win --pattern "mesa3d-*-release-msvc.7z" --output mesa.7z
           7z e mesa.7z -omesa "x64/opengl32.dll" "x64/libgallium_wgl.dll" >/dev/null

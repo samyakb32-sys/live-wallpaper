@@ -1,5 +1,5 @@
-$webm = Join-Path $media "quadrants.webm"
-$gif = Join-Path $media "quadrants.gif"
+$webm = Join-Path $media "colours.webm"
+$gif = Join-Path $media "colours.gif"
 
 # --- the window, closing it to the tray, and opening it again
 Start-App $mp4 @{ fit = "Fill" }
@@ -13,10 +13,9 @@ Write-Host "processes after starting again: $((Get-Process live-wallpaper).Count
 Shot "03-reopened"
 Close-Window
 Write-Host "window after closing again: $([W]::FindWindow([NullString]::Value, 'Live Wallpaper')); running: $((Get-Process live-wallpaper).Count)"
-powercfg /requests
 
 # --- started at sign-in: tray only
-Start-App $mp4 @{ fit = "Fit" } -Background;        Shot "04-fit"; Measure-App "built-in player, tray only"
+Start-App $mp4 @{ fit = "Fit" } -Background;        Shot "04-fit"; powercfg /requests; Measure-App "built-in player, tray only"
 Start-App $mp4 @{ fit = "Stretch" } -Background;    Shot "05-stretch"
 Start-App $mp4 @{ sound = $true } -Background;      Shot "06-sound"
 Start-App $mp4 @{ compat_mode = $true } -Background; Shot "07-compat"

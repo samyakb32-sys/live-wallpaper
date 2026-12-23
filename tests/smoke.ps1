@@ -24,7 +24,7 @@ function Shot($name) {
   try { $g.CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size) } catch { Write-Host "screenshot failed: $_" }
   $bmp.Save("$Out\$name.png"); $g.Dispose()
   # colours near the corners of the screen (above the taskbar)
-  $pts = @(); foreach ($p in @(@(0.3,0.2),@(0.85,0.2),@(0.3,0.8),@(0.85,0.8),@(0.02,0.6),@(0.98,0.5))) {
+  $pts = @(); foreach ($p in @(@(0.3,0.2),@(0.85,0.2),@(0.3,0.8),@(0.85,0.8),@(0.15,0.55),@(0.98,0.4),@(0.5,0.03))) {
     $c = $bmp.GetPixel([int]($b.Width*$p[0]), [int]($b.Height*$p[1])); $pts += "($($c.R),$($c.G),$($c.B))" }
   Write-Host "[$name] pixels: $($pts -join ' ')"
   $bmp.Dispose()
@@ -55,8 +55,10 @@ Write-Host "Progman: $([W]::FindWindow('Progman', [NullString]::Value))"
 (New-Object -ComObject Shell.Application).MinimizeAll(); Start-Sleep 2
 Shot "00-desktop"
 
-$mp4 = Join-Path $media "quadrants [test] #1.mp4"
+$mp4 = Join-Path $media "colours [test] #1.mp4"
 . "$PSScriptRoot\smoke-cases.ps1"
 Stop-App
+Get-WinEvent -FilterHashtable @{ LogName = "Application"; ProviderName = "Application Error"; StartTime = (Get-Date).AddMinutes(-15) } -ErrorAction SilentlyContinue |
+  Select-Object -First 3 | % { Write-Host "CRASH: $($_.Message)" }
 Get-Content "$env:LOCALAPPDATA\live-wallpaper\logs\live-wallpaper.log" -ErrorAction SilentlyContinue | Tee-Object "$Out\live-wallpaper.log"
 Copy-Item "$env:LOCALAPPDATA\live-wallpaper\logs\mpv.log" $Out -ErrorAction SilentlyContinue

@@ -46,13 +46,16 @@ jobs:
           gh release download --repo shinchiro/mpv-winbuild-cmake --pattern "mpv-x86_64-2*.7z" --output mpv.7z
           7z x mpv.7z -ompv-extract >/dev/null
           ls mpv-extract
+          # mpv needs the Vulkan loader to start, which PCs with older graphics drivers lack.
+          curl -sSfL -o vulkan.zip https://sdk.lunarg.com/sdk/download/latest/windows/vulkan-runtime-components.zip
+          7z e vulkan.zip -ovulkan "*/x64/vulkan-1.dll" "*/VulkanRT-License.txt" >/dev/null
 
       - name: Package
         shell: bash
         run: |
           mkdir -p dist/LiveWallpaper
           cp target/release/live-wallpaper.exe dist/LiveWallpaper/
-          cp mpv-extract/mpv.exe dist/LiveWallpaper/
+          cp mpv-extract/mpv.exe vulkan/vulkan-1.dll vulkan/VulkanRT-License.txt dist/LiveWallpaper/
           cp README.md dist/LiveWallpaper/
           cd dist && 7z a ../LiveWallpaper-windows-x64.zip LiveWallpaper >/dev/null
 

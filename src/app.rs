@@ -62,7 +62,17 @@ pub fn run() {
         return;
     }
     crate::log::start(&format!("Live Wallpaper {} on {}", env!("CARGO_PKG_VERSION"), windows_version()));
+    // A crash leaves its reason in the log.
+    let default_hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        crate::log::log(&format!("CRASH: {info}"));
+        default_hook(info);
+    }));
     unsafe {
+        // If mpv can't start (say, a missing DLL), report it ourselves instead of
+        // leaving a system error box on the screen. mpv inherits this setting.
+        use windows::Win32::System::Diagnostics::Debug::{SetErrorMode, SEM_FAILCRITICALERRORS};
+        SetErrorMode(SEM_FAILCRITICALERRORS);
         use windows::Win32::UI::HiDpi::*;
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     }

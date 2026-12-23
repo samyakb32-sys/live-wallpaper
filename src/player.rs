@@ -257,16 +257,30 @@ mod win {
     /// Whether this mpv build understands `--name` (its option list is read once).
     pub fn mpv_has_option(mpv: &Path, name: &str) -> bool {
         static LISTING: OnceLock<String> = OnceLock::new();
-        let listing = LISTING.get_or_init(|| {
-            super::no_window(&mut Command::new(mpv))
-                .args(["--no-config", "--list-options"])
-                .stdin(Stdio::null())
-                .stderr(Stdio::null())
-                .output()
-                .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
-                .unwrap_or_default()
+        super::listing_has_option(LISTING.get_or_init(|| list_options(mpv).unwrap_or_default()), name)
+    }
+
+    /// Ask mpv for its options, but never wait long: if mpv can't run here, nothing
+    /// else may hang because of it.
+    fn list_options(mpv: &Path) -> Option<String> {
+        let mut child = super::no_window(&mut Command::new(mpv))
+            .args(["--no-config", "--list-options"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .ok()?;
+        let mut out = child.stdout.take()?;
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let mut text = Vec::new();
+            let _ = std::io::Read::read_to_end(&mut out, &mut text);
+            let _ = tx.send(text);
         });
-        super::listing_has_option(listing, name)
+        let text = rx.recv_timeout(std::time::Duration::from_secs(5));
+        let _ = child.kill();
+        let _ = child.wait();
+        text.ok().map(|t| String::from_utf8_lossy(&t).into_owned())
     }
 
     /// Put mpv in a job object that is killed when our process ends, so a crash
