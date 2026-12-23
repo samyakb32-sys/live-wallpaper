@@ -2,6 +2,7 @@
 # measures memory and CPU. Used by .github/workflows/smoke.yml.
 param([string]$App, [string]$Out)
 $ErrorActionPreference = "Continue"
+$env:GALLIUM_DRIVER = "llvmpipe"  # Mesa: plain software drawing
 Add-Type -AssemblyName System.Windows.Forms, System.Drawing
 Add-Type @"
 using System; using System.Runtime.InteropServices;
@@ -43,8 +44,10 @@ function Start-App($file, $settings, [switch]$Background) {
   $c = @{ skip_splash = $true; active = $true; path = $file; library = @($file) } + $settings
   New-Item -ItemType Directory -Force (Split-Path $config) | Out-Null
   [IO.File]::WriteAllText($config, ($c | ConvertTo-Json))
-  if ($Background) { Start-Process $App -ArgumentList "--background" } else { Start-Process $App }
+  $script:proc = if ($Background) { Start-Process $App -ArgumentList "--background" -PassThru } else { Start-Process $App -PassThru }
+  $null = $script:proc.Handle
   Start-Sleep 7
+  if ($script:proc.HasExited) { Write-Host ("APP EXITED with code 0x{0:X8}" -f $script:proc.ExitCode) }
 }
 function Close-Window { $h = [W]::FindWindow([NullString]::Value, "Live Wallpaper"); if ($h -ne [IntPtr]::Zero) { [W]::PostMessage($h, 0x10, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null }; Start-Sleep 3 }
 

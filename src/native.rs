@@ -187,9 +187,11 @@ impl Drop for Engine {
     }
 }
 
+/// One screen's swap chain and the size of its buffers.
 struct Output {
     chain: IDXGISwapChain1,
-    screen: Screen,
+    width: u32,
+    height: u32,
 }
 
 unsafe fn create_device() -> Result<(ID3D11Device, ID3D11DeviceContext), String> {
@@ -244,7 +246,7 @@ unsafe fn create_outputs(device: &ID3D11Device, screens: &[Screen]) -> Result<Ve
             let desc = if screen.layered { desc(DXGI_SWAP_EFFECT_DISCARD, 1) } else { desc(DXGI_SWAP_EFFECT_FLIP_DISCARD, 2) };
             let chain = factory.CreateSwapChainForHwnd(device, hwnd, &desc, None, None).step("swap chain")?;
             let _ = factory.MakeWindowAssociation(hwnd, DXGI_MWA_NO_ALT_ENTER | DXGI_MWA_NO_WINDOW_CHANGES);
-            Ok(Output { chain, screen })
+            Ok(Output { chain, width: screen.width, height: screen.height })
         })
         .collect()
 }
@@ -269,7 +271,7 @@ unsafe fn play(
     let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
 
     let (device, context) = create_device()?;
-    let outputs = create_outputs(&device, screens)?;
+    let mut outputs = create_outputs(&device, screens)?;
 
     let (mut token, mut raw) = (0u32, std::ptr::null_mut());
     (mf.create_dxgi_manager)(&mut token, &mut raw).ok().step("DXGI manager")?;
@@ -315,6 +317,8 @@ unsafe fn play(
     let mut last_pts = 0i64;
     let mut stalled = Duration::ZERO;
     let mut last_loop = Instant::now();
+    let mut frames = 0u32;
+    let mut report_at = None;
 
     loop {
         // While paused there is nothing to do until the next message.
@@ -366,13 +370,28 @@ unsafe fn play(
             if engine.GetVideoAspectRatio(Some(&mut aw), Some(&mut ah)).is_ok() && aw > 0 && ah > 0 {
                 size.0 = (size.1 as u64 * aw as u64 / ah as u64).max(1) as u32;
             }
+            if fit == FitMode::Stretch {
+                // Media Foundation always keeps the video's shape. So draw into buffers
+                // of that shape and let the swap chain stretch them over the window.
+                for out in &mut outputs {
+                    out.height = (out.width as u64 * size.1 as u64 / size.0 as u64).clamp(1, 16384) as u32;
+                    out.chain.ResizeBuffers(0, out.width, out.height, DXGI_FORMAT_UNKNOWN, DXGI_SWAP_CHAIN_FLAG(0)).step("stretch")?;
+                }
+            }
         }
         for out in &outputs {
             draw(engine, &device, &context, out, fit, size)?;
         }
+        frames += 1;
+        if report_at.is_some_and(|(at, _)| Instant::now() >= at) {
+            let (_, since) = report_at.take().unwrap();
+            log(&format!("playing smoothly? {:.1} frames per second shown, video has {:.1}", frames as f64 / Instant::now().duration_since(since).as_secs_f64(), 1.0 / frame_time.as_secs_f64()));
+        }
 
         if !*started {
             *started = true;
+            frames = 0;
+            report_at = Some((Instant::now() + Duration::from_secs(5), Instant::now()));
             log(&format!("built-in player: {}x{} video on {} screen(s), first frame after {} ms", size.0, size.1, outputs.len(), opened.elapsed().as_millis()));
             let _ = ready.send(Ok(()));
             keep_file_in_cache(path.to_owned(), stopping.clone());
@@ -391,9 +410,9 @@ unsafe fn play(
 
 unsafe fn draw(engine: &IMFMediaEngine, device: &ID3D11Device, context: &ID3D11DeviceContext, out: &Output, fit: FitMode, video: (u32, u32)) -> Result<(), String> {
     let target: ID3D11Texture2D = out.chain.GetBuffer(0).step("back buffer")?;
-    let layout = fit.layout(video, (out.screen.width, out.screen.height));
+    let layout = fit.layout(video, (out.width, out.height));
     let dst = RECT { left: layout.dst[0], top: layout.dst[1], right: layout.dst[2], bottom: layout.dst[3] };
-    if layout.dst != [0, 0, out.screen.width as i32, out.screen.height as i32] {
+    if layout.dst != [0, 0, out.width as i32, out.height as i32] {
         // Black bars around a video that doesn't fill the screen.
         let mut view = None;
         device.CreateRenderTargetView(&target, None, Some(&mut view)).step("black bars")?;
