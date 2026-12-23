@@ -46,12 +46,12 @@ function Start-App($file, $settings, [switch]$Background) {
   if ($Background) { Start-Process $App -ArgumentList "--background" } else { Start-Process $App }
   Start-Sleep 7
 }
-function Close-Window { $h = [W]::FindWindow($null, "Live Wallpaper"); if ($h -ne [IntPtr]::Zero) { [W]::PostMessage($h, 0x10, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null }; Start-Sleep 3 }
+function Close-Window { $h = [W]::FindWindow([NullString]::Value, "Live Wallpaper"); if ($h -ne [IntPtr]::Zero) { [W]::PostMessage($h, 0x10, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null }; Start-Sleep 3 }
 
 $os = Get-ItemProperty "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion"
 Write-Host "OS: $($os.ProductName) build $($os.CurrentBuild).$($os.UBR); session $((Get-Process -Id $PID).SessionId)"
-if ([W]::FindWindow("Progman", $null) -eq [IntPtr]::Zero) { Write-Host "starting explorer"; Start-Process explorer; Start-Sleep 8 }
-Write-Host "Progman: $([W]::FindWindow('Progman', $null))"
+if ([W]::FindWindow("Progman", [NullString]::Value) -eq [IntPtr]::Zero) { Write-Host "starting explorer"; Start-Process explorer; Start-Sleep 8 }
+Write-Host "Progman: $([W]::FindWindow('Progman', [NullString]::Value))"
 (New-Object -ComObject Shell.Application).MinimizeAll(); Start-Sleep 2
 Shot "00-desktop"
 

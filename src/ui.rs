@@ -33,6 +33,8 @@ pub struct PlayState {
     pub paused: bool,
     /// A wallpaper is being set up in the background.
     pub busy: bool,
+    /// What is drawing the wallpaper; empty when nothing is running.
+    pub player: &'static str,
 }
 
 /// Everything the UI needs from the operating system.
@@ -45,12 +47,6 @@ pub trait Backend {
     fn pick_files(&mut self) -> Vec<PathBuf>;
     fn pick_folder(&mut self) -> Option<PathBuf>;
     fn set_autostart(&mut self, on: bool) -> Result<(), String>;
-    /// Called when the window is closed. Return true if the app keeps running in the tray.
-    fn hide_to_tray(&mut self) -> bool;
-    /// A way to bring the window back from another thread.
-    fn window_shower(&self) -> Box<dyn Fn() + Send> {
-        Box::new(|| {})
-    }
     fn reveal(&mut self, path: &Path);
     /// Open the folder that holds the diagnostics logs.
     fn open_logs(&mut self) {}
@@ -98,9 +94,9 @@ enum CardAction {
 }
 
 impl<B: Backend> App<B> {
-    /// `with_splash`: the window starts small and transparent and plays the startup
-    /// animation first (see [`splash_window`]).
-    pub fn new(ctx: &egui::Context, config: Config, backend: B, start_hidden: bool, with_splash: bool) -> Self {
+    /// `with_splash`: the window starts transparent and plays the startup animation
+    /// first. `notice`: a problem to tell the user about.
+    pub fn new(ctx: &egui::Context, config: Config, backend: B, notice: Option<String>, with_splash: bool) -> Self {
         theme::apply(ctx);
         let size = 96;
         let logo = ctx.load_texture(
@@ -120,16 +116,15 @@ impl<B: Backend> App<B> {
             pending: None,
         };
         // With the splash, the saved wallpaper is restored when its progress bar gets there.
-        if !with_splash {
-            // When starting hidden in the tray, pop the window up if restoring fails.
-            app.restore_saved(ctx, start_hidden);
+        match notice {
+            Some(problem) => {
+                app.config.active = false;
+                app.notify(ctx, problem, true);
+            }
+            None if !with_splash => app.restore_saved(ctx),
+            None => {}
         }
         app
-    }
-
-    /// Whether the app should open with the startup animation.
-    pub fn wants_splash(config: &Config, start_hidden: bool) -> bool {
-        !start_hidden && !config.skip_splash
     }
 
     /// Transparent while the splash floats over the desktop, solid afterwards.
@@ -141,12 +136,14 @@ impl<B: Backend> App<B> {
         }
     }
 
-    fn restore_saved(&mut self, ctx: &egui::Context, show_on_error: bool) {
-        if !self.config.active {
+    /// Put the saved wallpaper back, unless it is already up (window reopened from the tray).
+    fn restore_saved(&mut self, ctx: &egui::Context) {
+        let state = self.backend.state();
+        if !self.config.active || state.running || state.busy {
             return;
         }
         if let Some(path) = self.config.path.clone() {
-            self.start(ctx, path, true, show_on_error);
+            self.start(ctx, path, true);
         }
     }
 
@@ -176,29 +173,23 @@ impl<B: Backend> App<B> {
     fn set_wallpaper(&mut self, ctx: &egui::Context, path: PathBuf) {
         self.config.add_to_library(path.clone());
         self.config.path = Some(path.clone());
+        // Saved as active right away, in case the window is closed before it is up.
+        self.config.active = true;
         self.save(ctx);
-        self.start(ctx, path, false, false);
+        self.start(ctx, path, false);
     }
 
     /// Hand the wallpaper to the background thread; [`Self::poll_pending`] reports back.
-    fn start(&mut self, ctx: &egui::Context, path: PathBuf, welcome: bool, show_on_error: bool) {
+    fn start(&mut self, ctx: &egui::Context, path: PathBuf, welcome: bool) {
         let engine_result = self.backend.apply(&path, self.config.play_options());
-        // A small relay thread wakes the UI as soon as the result is in, even if the
-        // window is hidden in the tray (hidden windows don't run UI frames).
+        // A small relay thread wakes the UI as soon as the result is in.
         let (tx, result) = std::sync::mpsc::channel();
-        let show = show_on_error.then(|| self.backend.window_shower());
         let ctx = ctx.clone();
         std::thread::spawn(move || {
             let outcome = engine_result
                 .recv()
                 .unwrap_or_else(|_| Err("The wallpaper engine stopped unexpectedly.".into()));
-            let failed = outcome.is_err();
             let _ = tx.send(outcome);
-            if failed {
-                if let Some(show) = show {
-                    show();
-                }
-            }
             ctx.request_repaint();
         });
         self.pending = Some(Pending { path, result, welcome });
@@ -260,6 +251,15 @@ impl<B: Backend> App<B> {
     /// Switch between the standard and the compatibility way of attaching to the desktop.
     fn set_compat(&mut self, ctx: &egui::Context, on: bool) {
         self.config.compat_mode = on;
+        match (self.backend.state().running, self.config.path.clone()) {
+            (true, Some(path)) => self.set_wallpaper(ctx, path),
+            _ => self.save(ctx),
+        }
+    }
+
+    /// Choose between the built-in player (with mpv as backup) and mpv for everything.
+    fn set_use_mpv(&mut self, ctx: &egui::Context, on: bool) {
+        self.config.use_mpv = on;
         match (self.backend.state().running, self.config.path.clone()) {
             (true, Some(path)) => self.set_wallpaper(ctx, path),
             _ => self.save(ctx),
@@ -348,30 +348,19 @@ impl<B: Backend> App<B> {
         }
     }
 
-    fn close(&mut self, ctx: &egui::Context) {
-        if self.backend.hide_to_tray() {
-            ctx.send_viewport_cmd(ViewportCommand::CancelClose);
-        } else {
-            ctx.send_viewport_cmd(ViewportCommand::Close);
-        }
-    }
-
     // ----- frame -----------------------------------------------------------------
 
     pub fn ui(&mut self, ctx: &egui::Context) {
         if let Some(splash) = &mut self.splash {
             match splash.show(ctx, &self.logo) {
                 splash::Event::Running => self.poll_pending(ctx),
-                splash::Event::Attach => self.restore_saved(ctx, false),
+                splash::Event::Attach => self.restore_saved(ctx),
                 splash::Event::Finished => {
                     self.splash = None;
                     self.enter_main(ctx);
                 }
             }
             return;
-        }
-        if ctx.input(|i| i.viewport().close_requested()) && self.backend.hide_to_tray() {
-            ctx.send_viewport_cmd(ViewportCommand::CancelClose);
         }
         self.handle_drops(ctx);
         self.poll_pending(ctx);
@@ -428,7 +417,7 @@ impl<B: Backend> App<B> {
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         ui.spacing_mut().item_spacing.x = 4.0;
                         if title_button(ui, TitleIcon::Close, DANGER).on_hover_text("Close to tray").clicked() {
-                            self.close(ctx);
+                            ctx.send_viewport_cmd(ViewportCommand::Close);
                         }
                         if title_button(ui, TitleIcon::Minimize, theme::SURFACE_3).on_hover_text("Minimize").clicked() {
                             ctx.send_viewport_cmd(ViewportCommand::Minimized(true));
@@ -809,14 +798,20 @@ impl<B: Backend> App<B> {
                     self.save(&ctx);
                 }
             });
-            let (title, desc, ok) = if self.mpv_found {
-                ("Video engine: ready", "mpv was found. Videos play with hardware decoding.", true)
-            } else {
-                ("Video engine: missing", "mpv.exe was not found. Keep it in the same folder as live-wallpaper.exe.", false)
+            let playing = match self.backend.state().player {
+                "" => String::new(),
+                name => format!(" Now using: {name}."),
             };
-            setting_row(ui, title, desc, |ui| {
-                let (color, text) = if ok { (SUCCESS, "Ready") } else { (DANGER, "Missing") };
-                theme::status(ui, color, text);
+            let desc = if self.mpv_found {
+                format!("Automatic uses Windows' own hardware decoder, the lightest way, and mpv for formats Windows can't play.{playing}")
+            } else {
+                format!("mpv.exe was not found next to the app, so only formats Windows supports will play.{playing}")
+            };
+            setting_row(ui, "Video player", &desc, |ui| {
+                let mut mpv = self.config.use_mpv;
+                if theme::segmented(ui, &mut mpv, &[(false, "Automatic"), (true, "mpv")]) {
+                    self.set_use_mpv(&ctx, mpv);
+                }
             });
             setting_row(ui, "Library", "Remove every wallpaper from the library. Your files are not deleted.", |ui| {
                 if ui.add(theme::ghost_button("Clear library")).clicked() {

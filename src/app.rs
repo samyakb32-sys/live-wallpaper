@@ -3,13 +3,20 @@
 use std::cell::RefCell;
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use std::sync::mpsc::Receiver;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use eframe::egui;
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use tray_icon::menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem};
 use tray_icon::{MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
+use windows::core::w;
+use windows::Win32::Foundation::{CloseHandle, HANDLE, WAIT_OBJECT_0};
+use windows::Win32::System::Threading::{CreateEventW, SetEvent, INFINITE};
+use windows::Win32::UI::WindowsAndMessaging::{
+    DispatchMessageW, MsgWaitForMultipleObjects, PeekMessageW, TranslateMessage, MSG, PM_REMOVE, QS_ALLINPUT,
+};
 
 use crate::config::{self, Config, PlayOptions};
 use crate::desktop;
@@ -42,17 +49,17 @@ fn parse_args() -> Args {
     args
 }
 
-pub fn run() -> eframe::Result<()> {
+pub fn run() {
     let args = parse_args();
     if args.uninstall {
         // Run by the uninstaller (after it has closed the app): undo what we
         // changed outside our own folder.
         let _ = config::set_autostart(false);
         desktop::restore_static_wallpaper();
-        return Ok(());
+        return;
     }
     if !single_instance() {
-        return Ok(());
+        return;
     }
     crate::log::start(&format!("Live Wallpaper {} on {}", env!("CARGO_PKG_VERSION"), windows_version()));
     unsafe {
@@ -71,12 +78,68 @@ pub fn run() -> eframe::Result<()> {
         config.active = true;
     }
 
+    install_tray();
+    let opener = open_request_event();
+    if args.background {
+        restore_in_background(&config);
+    } else {
+        WANT_UI.store(true, Ordering::Relaxed);
+    }
+
+    // Between windows only the tray icon and the wallpaper exist: the interface, with
+    // its graphics context, fonts and thumbnails, is loaded when it is opened and
+    // freed when it is closed.
+    let mut first = !args.background;
+    loop {
+        if WANT_UI.swap(false, Ordering::Relaxed) {
+            let config = if first { config.clone() } else { Config::load() };
+            if let Err(e) = run_ui(config, std::mem::take(&mut first)) {
+                crate::log::log(&format!("the window could not be opened: {e}"));
+                rfd::MessageDialog::new()
+                    .set_title(TITLE)
+                    .set_level(rfd::MessageLevel::Error)
+                    .set_description(format!("The window could not be opened: {e}\n\nThe tray icon keeps working."))
+                    .show();
+            }
+            UI_WINDOW.store(0, Ordering::Relaxed);
+            *UI_CONTEXT.lock().unwrap() = None;
+            trim_memory();
+        }
+        wait_for_work(opener);
+    }
+}
+
+/// The open window (0: none), its context, and whether one should be opened.
+static UI_WINDOW: AtomicIsize = AtomicIsize::new(0);
+static UI_CONTEXT: Mutex<Option<egui::Context>> = Mutex::new(None);
+static WANT_UI: AtomicBool = AtomicBool::new(false);
+/// Something the next window should tell the user.
+static NOTICE: Mutex<Option<String>> = Mutex::new(None);
+
+/// Bring the window to the front, or have the main loop open one.
+fn open_ui() {
+    match UI_WINDOW.load(Ordering::Relaxed) {
+        0 => {
+            WANT_UI.store(true, Ordering::Relaxed);
+            signal_open();
+        }
+        hwnd => desktop::show_window(hwnd),
+    }
+    repaint_ui();
+}
+
+fn repaint_ui() {
+    if let Some(ctx) = UI_CONTEXT.lock().unwrap().as_ref() {
+        ctx.request_repaint();
+    }
+}
+
+/// Show the window until the user closes it.
+fn run_ui(config: Config, first: bool) -> eframe::Result<()> {
     let size = 64;
-    let background = args.background;
-    let with_splash = ui::App::<WinBackend>::wants_splash(&config, background);
+    let with_splash = first && !config.skip_splash;
     let options = eframe::NativeOptions {
         viewport: ui::initial_viewport(with_splash)
-            .with_visible(!background)
             .with_icon(Arc::new(egui::IconData { rgba: icon::rgba(size), width: size, height: size })),
         centered: true,
         ..Default::default()
@@ -89,22 +152,53 @@ pub fn run() -> eframe::Result<()> {
                 Ok(RawWindowHandle::Win32(h)) => h.hwnd.get(),
                 _ => 0,
             };
+            UI_WINDOW.store(hwnd, Ordering::Relaxed);
+            *UI_CONTEXT.lock().unwrap() = Some(cc.egui_ctx.clone());
             desktop::make_borderless(hwnd);
             if !with_splash {
                 round_corners(hwnd);
             }
-            install_tray(hwnd, cc.egui_ctx.clone());
-            if background {
-                // Started hidden in the tray: once startup has settled, give the UI's memory back.
-                std::thread::spawn(|| {
-                    std::thread::sleep(std::time::Duration::from_secs(8));
-                    trim_memory();
-                });
-            }
-            let backend = WinBackend { hwnd };
-            Ok(Box::new(WinApp(ui::App::new(&cc.egui_ctx, config, backend, background, with_splash))))
+            let notice = NOTICE.lock().unwrap().take();
+            Ok(Box::new(WinApp(ui::App::new(&cc.egui_ctx, config, WinBackend { hwnd }, notice, with_splash))))
         }),
     )
+}
+
+/// Handle tray messages until there may be something to do.
+fn wait_for_work(opener: HANDLE) {
+    unsafe {
+        if MsgWaitForMultipleObjects(Some(&[opener]), false, INFINITE, QS_ALLINPUT) == WAIT_OBJECT_0 {
+            WANT_UI.store(true, Ordering::Relaxed);
+        }
+        let mut msg = MSG::default();
+        while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+            let _ = TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+    }
+}
+
+/// Started at sign-in: put the wallpaper back without opening a window, unless
+/// something goes wrong.
+fn restore_in_background(config: &Config) {
+    let Some(path) = config.path.clone().filter(|_| config.active) else {
+        return;
+    };
+    let opts = config.play_options();
+    std::thread::spawn(move || {
+        // Right after signing in, the desktop may not be there yet.
+        for _ in 0..60 {
+            if desktop::is_ready() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_secs(1));
+        }
+        if let Ok(Err(e)) = engine::apply(&path, opts).recv() {
+            *NOTICE.lock().unwrap() = Some(e);
+            open_ui();
+        }
+        trim_memory();
+    });
 }
 
 struct WinApp(ui::App<WinBackend>);
@@ -138,7 +232,7 @@ impl Backend for WinBackend {
 
     fn state(&self) -> PlayState {
         let s = engine::status();
-        PlayState { running: s.running, paused: s.paused, busy: s.busy }
+        PlayState { running: s.running, paused: s.paused, busy: s.busy, player: s.player }
     }
 
     fn pick_files(&mut self) -> Vec<PathBuf> {
@@ -155,17 +249,6 @@ impl Backend for WinBackend {
 
     fn set_autostart(&mut self, on: bool) -> Result<(), String> {
         config::set_autostart(on).map_err(|e| e.to_string())
-    }
-
-    fn hide_to_tray(&mut self) -> bool {
-        desktop::hide_window(self.hwnd);
-        trim_memory();
-        true
-    }
-
-    fn window_shower(&self) -> Box<dyn Fn() + Send> {
-        let hwnd = self.hwnd;
-        Box::new(move || desktop::show_window(hwnd))
     }
 
     fn splash_done(&mut self) {
@@ -186,8 +269,8 @@ impl Backend for WinBackend {
     }
 }
 
-/// Hand memory the hidden window no longer touches back to Windows, so the app
-/// sitting in the tray stays small. Pages come back on demand if it is reopened.
+/// Hand memory that was only needed for starting up or for the closed window back to
+/// Windows right away.
 fn trim_memory() {
     use windows::Win32::System::Threading::{GetCurrentProcess, SetProcessWorkingSetSize};
     unsafe {
@@ -230,9 +313,28 @@ fn round_corners(hwnd: isize) {
     }
 }
 
-/// Returns false (after bringing the running copy to the front) if the app is already running.
+/// The signal other copies of the app (and the tray) use to ask for the window.
+fn open_event() -> windows::core::Result<HANDLE> {
+    unsafe { CreateEventW(None, false, false, w!("Local\\LiveWallpaper.Open")) }
+}
+
+fn signal_open() {
+    if let Ok(event) = open_event() {
+        unsafe {
+            let _ = SetEvent(event);
+            let _ = CloseHandle(event);
+        }
+    }
+}
+
+/// The main loop's own handle to [`open_event`], kept for the life of the process.
+fn open_request_event() -> HANDLE {
+    open_event().unwrap_or_default()
+}
+
+/// Returns false (after asking the running copy to show its window) if the app is already running.
 fn single_instance() -> bool {
-    use windows::core::{w, PCWSTR};
+    use windows::core::PCWSTR;
     use windows::Win32::Foundation::{GetLastError, ERROR_ALREADY_EXISTS};
     use windows::Win32::System::Threading::CreateMutexW;
     use windows::Win32::UI::WindowsAndMessaging::FindWindowW;
@@ -240,8 +342,9 @@ fn single_instance() -> bool {
     unsafe {
         let handle = CreateMutexW(None, false, w!("Local\\LiveWallpaper.SingleInstance"));
         if handle.is_ok() && GetLastError() == ERROR_ALREADY_EXISTS {
-            if let Ok(h) = FindWindowW(PCWSTR::null(), w!("Live Wallpaper")) {
-                desktop::show_window(desktop::from_hwnd(h));
+            match FindWindowW(PCWSTR::null(), w!("Live Wallpaper")) {
+                Ok(h) if !h.is_invalid() => desktop::show_window(desktop::from_hwnd(h)),
+                _ => signal_open(), // it sits in the tray without a window
             }
             return false;
         }
@@ -251,7 +354,7 @@ fn single_instance() -> bool {
     true
 }
 
-fn install_tray(hwnd: isize, ctx: egui::Context) {
+fn install_tray() {
     let open = MenuItem::new("Open Live Wallpaper", true, None);
     let pause = MenuItem::new("Pause / Resume", true, None);
     let stop = MenuItem::new("Stop live wallpaper", true, None);
@@ -279,10 +382,9 @@ fn install_tray(hwnd: isize, ctx: egui::Context) {
 
     let (open_id, pause_id, stop_id, quit_id) =
         (open.id().clone(), pause.id().clone(), stop.id().clone(), quit_item.id().clone());
-    let menu_ctx = ctx.clone();
     MenuEvent::set_event_handler(Some(move |e: MenuEvent| {
         if e.id == open_id {
-            desktop::show_window(hwnd);
+            open_ui();
         } else if e.id == pause_id {
             engine::toggle_pause();
         } else if e.id == stop_id {
@@ -293,19 +395,18 @@ fn install_tray(hwnd: isize, ctx: egui::Context) {
         } else if e.id == quit_id {
             quit();
         }
-        menu_ctx.request_repaint();
+        repaint_ui();
     }));
 
     TrayIconEvent::set_event_handler(Some(move |e: TrayIconEvent| {
         if let TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. } = e {
-            desktop::show_window(hwnd);
-            ctx.request_repaint();
+            open_ui();
         }
     }));
 }
 
 fn quit() -> ! {
-    // Wait a moment so mpv is closed and the normal wallpaper is back before we exit.
+    // Wait a moment so the player is closed and the normal wallpaper is back before we exit.
     engine::stop_and_wait(std::time::Duration::from_secs(3));
     // Drop the tray icon so it disappears from the taskbar right away.
     let _ = TRAY.try_with(|t| t.borrow_mut().take());

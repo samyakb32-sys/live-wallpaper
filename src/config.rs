@@ -24,6 +24,8 @@ pub struct Config {
     /// Use the alternative way of attaching to the desktop (for PCs where the
     /// standard one shows a black or missing wallpaper).
     pub compat_mode: bool,
+    /// Play every video with mpv instead of the built-in player.
+    pub use_mpv: bool,
 }
 
 /// Everything that decides how a wallpaper is played.
@@ -32,11 +34,12 @@ pub struct PlayOptions {
     pub fit: FitMode,
     pub sound: bool,
     pub compat_mode: bool,
+    pub use_mpv: bool,
 }
 
 impl Config {
     pub fn play_options(&self) -> PlayOptions {
-        PlayOptions { fit: self.fit, sound: self.sound, compat_mode: self.compat_mode }
+        PlayOptions { fit: self.fit, sound: self.sound, compat_mode: self.compat_mode, use_mpv: self.use_mpv }
     }
 }
 
@@ -123,6 +126,7 @@ mod tests {
             autostart: true,
             skip_splash: true,
             compat_mode: true,
+            use_mpv: true,
         };
         assert_eq!(Config::from_json(&c.to_json()), c);
     }

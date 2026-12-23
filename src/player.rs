@@ -200,12 +200,14 @@ mod win {
             path: &Path,
             fit: FitMode,
             wid: isize,
-            index: usize,
             sound: bool,
             layered: bool,
             log_file: Option<&Path>,
         ) -> Result<Self, String> {
-            let pipe = format!(r"\\.\pipe\live-wallpaper-{}-{}", std::process::id(), index);
+            // The old wallpaper stays up until the new one runs, so names must not repeat.
+            static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+            let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let pipe = format!(r"\\.\pipe\live-wallpaper-{}-{n}", std::process::id());
             let mpv = super::find_mpv().ok_or(
                 "mpv.exe was not found. Keep mpv.exe in the same folder as live-wallpaper.exe.",
             )?;

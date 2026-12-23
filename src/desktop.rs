@@ -21,6 +21,8 @@ use crate::geometry::Rect;
 
 const CLASS: PCWSTR = w!("LiveWallpaperHost");
 const RELAYOUT_TIMER: usize = 1;
+/// Marks windows the built-in video player draws into.
+const VIDEO_WINDOW: isize = 1;
 
 static TASKBAR_CREATED: AtomicU32 = AtomicU32::new(0);
 
@@ -162,6 +164,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         SetTimer(hwnd, RELAYOUT_TIMER, 1500, None);
         return LRESULT(0);
     }
+    if msg == WM_ERASEBKGND && GetWindowLongPtrW(hwnd, GWLP_USERDATA) == VIDEO_WINDOW {
+        return LRESULT(1); // the built-in player covers everything
+    }
     if let Some(pic) = picture(hwnd) {
         if msg == WM_ERASEBKGND {
             return LRESULT(1); // the picture covers everything
@@ -279,7 +284,9 @@ pub fn monitors() -> Vec<Rect> {
 }
 
 /// Create one black wallpaper window covering `r` (in the parent's coordinates).
-pub fn create_host(parent: &Parent, r: Rect) -> Result<HWND, String> {
+/// Also returns whether it is a layered window. With `hidden` it stays invisible
+/// until [`show_video_window`], so nobody sees it before the first video frame.
+pub fn create_host(parent: &Parent, r: Rect, hidden: bool) -> Result<(HWND, bool), String> {
     unsafe {
         let hinst = GetModuleHandleW(None).map_err(|e| e.to_string())?;
         let create = |ex: WINDOW_EX_STYLE| {
@@ -287,7 +294,7 @@ pub fn create_host(parent: &Parent, r: Rect) -> Result<HWND, String> {
                 ex,
                 CLASS,
                 w!(""),
-                WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS | WS_CLIPCHILDREN,
+                WS_CHILD | WS_CLIPSIBLINGS | WS_CLIPCHILDREN | if hidden { WINDOW_STYLE(0) } else { WS_VISIBLE },
                 r.left,
                 r.top,
                 r.width(),
@@ -319,7 +326,16 @@ pub fn create_host(parent: &Parent, r: Rect) -> Result<HWND, String> {
             let _ = SetWindowPos(hwnd, defview, 0, 0, 0, 0, flags);
             let _ = SetWindowPos(workerw, hwnd, 0, 0, 0, 0, flags);
         }
-        Ok(hwnd)
+        let layered = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32 & WS_EX_LAYERED.0 != 0;
+        Ok((hwnd, layered))
+    }
+}
+
+pub fn show_video_window(hwnd: isize) {
+    let hwnd = to_hwnd(hwnd);
+    unsafe {
+        SetWindowLongPtrW(hwnd, GWLP_USERDATA, VIDEO_WINDOW);
+        let _ = ShowWindow(hwnd, SW_SHOWNA);
     }
 }
 
@@ -404,8 +420,7 @@ fn refresh_frame(hwnd: isize) {
     }
 }
 
-pub fn hide_window(hwnd: isize) {
-    unsafe {
-        let _ = ShowWindow(to_hwnd(hwnd), SW_HIDE);
-    }
+/// Whether Explorer's desktop exists yet (it may not right after signing in).
+pub fn is_ready() -> bool {
+    unsafe { FindWindowW(w!("Progman"), PCWSTR::null()).is_ok_and(|h| !h.is_invalid()) }
 }

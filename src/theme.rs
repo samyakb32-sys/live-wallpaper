@@ -202,21 +202,3 @@ pub fn chip(painter: &Painter, at: Pos2, text: &str, fg: Color32, bg: Color32, d
     painter.galley(rect.min + vec2(7.0 + dot_w, 3.0), galley, fg);
     rect
 }
-
-/// A filled status dot followed by a label.
-pub fn status(ui: &mut Ui, color: Color32, text: &str) {
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 6.0;
-        let label = |ui: &mut Ui| ui.label(RichText::new(text).color(color).strong());
-        // Keep the dot in front of the text even in right-to-left layouts.
-        let rtl = ui.layout().prefer_right_to_left();
-        if rtl {
-            label(ui);
-        }
-        let (r, _) = ui.allocate_exact_size(vec2(8.0, 8.0), Sense::hover());
-        ui.painter().circle_filled(r.center(), 4.0, color);
-        if !rtl {
-            label(ui);
-        }
-    });
-}

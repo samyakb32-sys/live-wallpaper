@@ -18,6 +18,8 @@ mod desktop;
 #[cfg(windows)]
 mod engine;
 #[cfg(windows)]
+mod native;
+#[cfg(windows)]
 mod splash;
 #[cfg(windows)]
 mod theme;
@@ -27,7 +29,7 @@ mod thumbs;
 mod ui;
 
 #[cfg(windows)]
-fn main() -> eframe::Result<()> {
+fn main() {
     app::run()
 }
 

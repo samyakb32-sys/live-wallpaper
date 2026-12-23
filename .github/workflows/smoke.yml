@@ -7,6 +7,10 @@ on:
     paths: ["src/**", "tests/**", "Cargo.*", ".github/workflows/smoke.yml"]
   workflow_dispatch:
 
+concurrency:
+  group: smoke-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   smoke:
     strategy:
@@ -27,10 +31,11 @@ jobs:
         run: |
           gh release download --repo shinchiro/mpv-winbuild-cmake --pattern "mpv-x86_64-2*.7z" --output mpv.7z
           7z x mpv.7z -ompv-extract >/dev/null
-          cp mpv-extract/mpv.exe target/release/
-      - name: Media Foundation available?
-        shell: pwsh
-        run: Get-WindowsFeature Server-Media-Foundation | Format-List Name,InstallState
+          cp mpv-extract/mpv.exe mpv-extract/mpv.com target/release/
+          # The runners have no graphics card; Mesa lets the app's window (OpenGL) open.
+          gh release download --repo pal1000/mesa-dist-win --pattern "mesa3d-*-release-msvc.7z" --output mesa.7z
+          7z e mesa.7z -omesa "x64/opengl32.dll" "x64/libgallium_wgl.dll" >/dev/null
+          cp mesa/*.dll target/release/
       - name: Run on the desktop
         shell: pwsh
         run: ./tests/smoke.ps1 -App "$PWD\target\release\live-wallpaper.exe" -Out "$PWD\smoke-out"
