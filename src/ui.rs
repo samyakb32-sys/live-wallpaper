@@ -496,7 +496,7 @@ impl<B: Backend> App<B> {
                             }
                             ui.vertical(|ui| {
                                 // Fixed width so the controls on the right never cover the name.
-                                ui.set_width(160.0);
+                                ui.set_width(145.0);
                                 ui.add_space(4.0);
                                 let label = match (state.running, state.paused) {
                                     _ if loading => "SETTING WALLPAPER…",

@@ -385,7 +385,7 @@ unsafe fn play(
         frames += 1;
         if report_at.is_some_and(|(at, _)| Instant::now() >= at) {
             let (_, since) = report_at.take().unwrap();
-            log(&format!("playing smoothly? {:.1} frames per second shown, video has {:.1}", frames as f64 / Instant::now().duration_since(since).as_secs_f64(), 1.0 / frame_time.as_secs_f64()));
+            log(&format!("frame rate: {:.1} shown, {:.1} in the video", frames as f64 / Instant::now().duration_since(since).as_secs_f64(), 1.0 / frame_time.as_secs_f64()));
         }
 
         if !*started {

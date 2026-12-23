@@ -22,7 +22,9 @@ New-Item -ItemType Directory -Force $Out | Out-Null
 $media = Join-Path $PSScriptRoot "media"
 $config = "$env:APPDATA\live-wallpaper\config.json"
 
-function Shot($name) {
+# -Quad: the wallpaper must show the test video's red, green, blue and yellow quarters
+$script:failed = @()
+function Shot($name, [switch]$Quad) {
   $b = [System.Windows.Forms.SystemInformation]::VirtualScreen
   $bmp = New-Object System.Drawing.Bitmap $b.Width, $b.Height
   $g = [System.Drawing.Graphics]::FromImage($bmp)
@@ -31,6 +33,14 @@ function Shot($name) {
   # colours near the corners of the screen (above the taskbar)
   $pts = @(); foreach ($p in @(@(0.3,0.2),@(0.85,0.2),@(0.3,0.8),@(0.85,0.8),@(0.15,0.55),@(0.98,0.4),@(0.5,0.03))) {
     $c = $bmp.GetPixel([int]($b.Width*$p[0]), [int]($b.Height*$p[1])); $pts += "($($c.R),$($c.G),$($c.B))" }
+  if ($Quad) {
+    $want = @(@(1,0,0),@(0,1,0),@(0,0,1),@(1,1,0)); $at = @(@(0.3,0.2),@(0.85,0.2),@(0.3,0.8),@(0.85,0.8))
+    foreach ($i in 0..3) {
+      $c = $bmp.GetPixel([int]($b.Width*$at[$i][0]), [int]($b.Height*$at[$i][1])); $white = $c.R -gt 200 -and $c.G -gt 200 -and $c.B -gt 200
+      $got = @(($c.R -gt 128), ($c.G -gt 128), ($c.B -gt 128)) | % { [int]$_ }
+      if (-not $white -and (Compare-Object $got $want[$i] -SyncWindow 0)) { $script:failed += "$name (quarter $($i+1): $c)" }
+    }
+  }
   Write-Host "[$name] pixels: $($pts -join ' ')"
   $bmp.Dispose()
 }
@@ -58,7 +68,7 @@ function Start-App($file, $settings, [switch]$Background, $Wait = 7) {
   $script:proc = if ($Background) { Start-Process $App -ArgumentList "--background" -PassThru } else { Start-Process $App -PassThru }
   $null = $script:proc.Handle
   Start-Sleep $Wait
-  if ($script:proc.HasExited) { Write-Host ("APP EXITED with code 0x{0:X8}" -f $script:proc.ExitCode) }
+  if ($script:proc.HasExited) { $script:failed += "app exited"; Write-Host ("APP EXITED with code 0x{0:X8}" -f $script:proc.ExitCode) }
 }
 function Close-Window { $h = [W]::FindWindow([NullString]::Value, "Live Wallpaper"); if ($h -ne [IntPtr]::Zero) { [W]::PostMessage($h, 0x10, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null }; Start-Sleep 3 }
 
@@ -76,3 +86,5 @@ Get-WinEvent -FilterHashtable @{ LogName = "Application"; ProviderName = "Applic
   Select-Object -First 3 | % { Write-Host "CRASH: $($_.Message)" }
 Get-Content "$env:LOCALAPPDATA\live-wallpaper\logs\live-wallpaper.log" -ErrorAction SilentlyContinue | Tee-Object "$Out\live-wallpaper.log"
 Copy-Item "$env:LOCALAPPDATA\live-wallpaper\logs\mpv.log" $Out -ErrorAction SilentlyContinue
+if ($script:failed) { Write-Host "FAILED: $($script:failed -join '; ')"; exit 1 }
+Write-Host "All checks passed"; exit 0

@@ -105,6 +105,10 @@ pub fn run() {
             let config = if first { config.clone() } else { Config::load() };
             if let Err(e) = run_ui(config, std::mem::take(&mut first)) {
                 crate::log::log(&format!("the window could not be opened: {e}"));
+                // The wallpaper itself doesn't need the window's graphics.
+                if !engine::status().running {
+                    restore_in_background(&Config::load());
+                }
                 rfd::MessageDialog::new()
                     .set_title(TITLE)
                     .set_level(rfd::MessageLevel::Error)
