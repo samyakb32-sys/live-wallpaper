@@ -1,0 +1,62 @@
+# Runs the real app on a Windows desktop: takes screenshots of the wallpaper and
+# measures memory and CPU. Used by .github/workflows/smoke.yml.
+param([string]$App, [string]$Out)
+$ErrorActionPreference = "Continue"
+Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+Add-Type @"
+using System; using System.Runtime.InteropServices;
+public class W {
+  [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern IntPtr FindWindow(string c, string t);
+  [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr h, uint m, IntPtr w, IntPtr l);
+  [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
+  [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
+}
+"@
+[W]::SetProcessDPIAware() | Out-Null
+New-Item -ItemType Directory -Force $Out | Out-Null
+$media = Join-Path $PSScriptRoot "media"
+$config = "$env:APPDATA\live-wallpaper\config.json"
+
+function Shot($name) {
+  $b = [System.Windows.Forms.SystemInformation]::VirtualScreen
+  $bmp = New-Object System.Drawing.Bitmap $b.Width, $b.Height
+  $g = [System.Drawing.Graphics]::FromImage($bmp)
+  try { $g.CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size) } catch { Write-Host "screenshot failed: $_" }
+  $bmp.Save("$Out\$name.png"); $g.Dispose()
+  # colours near the corners of the screen (above the taskbar)
+  $pts = @(); foreach ($p in @(@(0.3,0.2),@(0.85,0.2),@(0.3,0.8),@(0.85,0.8),@(0.02,0.6),@(0.98,0.5))) {
+    $c = $bmp.GetPixel([int]($b.Width*$p[0]), [int]($b.Height*$p[1])); $pts += "($($c.R),$($c.G),$($c.B))" }
+  Write-Host "[$name] pixels: $($pts -join ' ')"
+  $bmp.Dispose()
+}
+function Procs { Get-Process live-wallpaper, mpv -ErrorAction SilentlyContinue }
+function Measure-App($name, $seconds = 8) {
+  $before = @{}; Procs | % { $before[$_.Id] = $_.TotalProcessorTime.TotalMilliseconds }
+  Start-Sleep $seconds
+  $cpu = 0; $ws = 0; $priv = 0; $n = 0
+  Procs | % { $cpu += $_.TotalProcessorTime.TotalMilliseconds - $before[$_.Id]; $ws += $_.WorkingSet64; $priv += $_.PrivateMemorySize64; $n++ }
+  Write-Host ("[{0}] processes={1} working-set={2:N0} MB private={3:N0} MB cpu={4:N1}% of one core" -f $name, $n, ($ws/1MB), ($priv/1MB), ($cpu/10/$seconds))
+}
+function Stop-App { Procs | Stop-Process -Force; Start-Sleep 1 }
+function Start-App($file, $settings, [switch]$Background) {
+  Stop-App
+  $c = @{ skip_splash = $true; active = $true; path = $file; library = @($file) } + $settings
+  New-Item -ItemType Directory -Force (Split-Path $config) | Out-Null
+  [IO.File]::WriteAllText($config, ($c | ConvertTo-Json))
+  if ($Background) { Start-Process $App -ArgumentList "--background" } else { Start-Process $App }
+  Start-Sleep 7
+}
+function Close-Window { $h = [W]::FindWindow($null, "Live Wallpaper"); if ($h -ne [IntPtr]::Zero) { [W]::PostMessage($h, 0x10, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null }; Start-Sleep 3 }
+
+$os = Get-ItemProperty "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion"
+Write-Host "OS: $($os.ProductName) build $($os.CurrentBuild).$($os.UBR); session $((Get-Process -Id $PID).SessionId)"
+if ([W]::FindWindow("Progman", $null) -eq [IntPtr]::Zero) { Write-Host "starting explorer"; Start-Process explorer; Start-Sleep 8 }
+Write-Host "Progman: $([W]::FindWindow('Progman', $null))"
+(New-Object -ComObject Shell.Application).MinimizeAll(); Start-Sleep 2
+Shot "00-desktop"
+
+$mp4 = Join-Path $media "quadrants [test] #1.mp4"
+. "$PSScriptRoot\smoke-cases.ps1"
+Stop-App
+Get-Content "$env:LOCALAPPDATA\live-wallpaper\logs\live-wallpaper.log" -ErrorAction SilentlyContinue | Tee-Object "$Out\live-wallpaper.log"
+Copy-Item "$env:LOCALAPPDATA\live-wallpaper\logs\mpv.log" $Out -ErrorAction SilentlyContinue

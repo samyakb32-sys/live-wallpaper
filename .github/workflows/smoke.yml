@@ -1,0 +1,42 @@
+name: Windows desktop test
+
+# Runs the app on a real Windows desktop, with screenshots and measurements.
+on:
+  push:
+    branches: ["**"]
+    paths: ["src/**", "tests/**", "Cargo.*", ".github/workflows/smoke.yml"]
+  workflow_dispatch:
+
+jobs:
+  smoke:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, windows-2025]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --release
+      - name: Download mpv
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download --repo shinchiro/mpv-winbuild-cmake --pattern "mpv-x86_64-2*.7z" --output mpv.7z
+          7z x mpv.7z -ompv-extract >/dev/null
+          cp mpv-extract/mpv.exe target/release/
+      - name: Media Foundation available?
+        shell: pwsh
+        run: Get-WindowsFeature Server-Media-Foundation | Format-List Name,InstallState
+      - name: Run on the desktop
+        shell: pwsh
+        run: ./tests/smoke.ps1 -App "$PWD\target\release\live-wallpaper.exe" -Out "$PWD\smoke-out"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: smoke-${{ matrix.os }}
+          path: smoke-out
+          retention-days: 3
