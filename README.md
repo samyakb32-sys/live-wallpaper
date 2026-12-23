@@ -41,14 +41,14 @@ Resolution badlo, monitor lagao/hatao, ya Explorer restart ho, toh wallpaper apn
   ![Startup](docs/splash.png)
 
 - **Add folder / drag & drop:** *Add folder* se poora folder chuno, uske andar (sub-folders samet) saare videos aur images ek saath library me aa jaate hain. Files ya folders ko seedha window me drag karke bhi daal sakte ho.
-- **Library:** saare wallpapers thumbnail cards ke grid me dikhte hain (videos ka thumbnail mpv se banta hai). Click karte hi wallpaper lag jata hai. Right-click karne par *Set as wallpaper*, *Show in folder* aur *Remove from library* milte hain.
+- **Library:** saare wallpapers thumbnail cards ke grid me dikhte hain (videos ke thumbnail apne aap bante hain). Click karte hi wallpaper lag jata hai. Right-click karne par *Set as wallpaper*, *Show in folder* aur *Remove from library* milte hain.
 - **Now playing bar:** neeche chal rahe wallpaper ka preview, Fill / Fit / Stretch, aur Pause / Stop.
-- **Settings:** scaling, *Start with Windows* toggle, *Startup animation* toggle, video engine (mpv) ka status, aur *Clear library*.
+- **Settings:** scaling, *Start with Windows* toggle, *Startup animation* toggle, *Video player* (Automatic / mpv), aur *Clear library*.
 - **Tray icon:** window band karne par app tray (ghadi ke paas) me chalta rehta hai. Right-click karne par Open, Pause / Resume, Stop aur Quit milte hain.
 - **Stop / Quit:** aapka normal Windows wallpaper wapas aa jata hai.
-- **Halka:** still images (JPG/PNG/WebP/BMP) bina video player ke dikhti hain, toh ~0% CPU lagta hai. Videos mpv ki halki settings (fast profile, chhota buffer, below-normal priority) ke saath chalte hain. Wallpaper kabhi apne aap nahi rukta, aur tray me jaate hi app apni UI memory Windows ko lauta deta hai.
+- **Halka:** still images (JPG/PNG/WebP/BMP) bina video player ke dikhti hain, toh ~0% CPU lagta hai. Videos app ke andar hi chalte hain: Windows ka apna decoder (Media Foundation) graphics card pe video kholta hai aur Direct3D 11 use seedha desktop pe dikhata hai. Kai monitor hon tab bhi video ek hi baar decode hota hai. Window band karte hi poora UI memory se hat jaata hai. Wallpaper kabhi apne aap nahi rukta.
 - **Sirf wallpaper, media player nahi:** wallpaper Windows ke "Now playing" media session me nahi dikhta (Hitodama jaise media widgets use video nahi samajhte), aur screen ke band hone, screensaver ya sleep ko nahi rokta.
-- **Formats:** mp4, mkv, webm, mov, avi, wmv, gif, jpg, png, webp, bmp, avif aur aur bhi (mpv jo chala sake). Video bina awaaz ke loop hota hai, hardware decoding ke saath.
+- **Formats:** mp4, mkv, webm, mov, avi, wmv, gif, jpg, png, webp, bmp, avif, aur bhi kai. Jo format Windows khud nahi chala pata (jaise kuch WebM aur GIF), use saath aane wala mpv chalata hai.
 - Command line: `live-wallpaper.exe "C:\Videos\rain.mp4"` seedha woh file laga deta hai.
 
 ![Settings](docs/settings.png)
@@ -71,15 +71,17 @@ cargo build --release
 ## Kaise kaam karta hai
 
 - `src/desktop.rs`: Explorer ko `0x052C` message bhej kar icons ke peeche wali `WorkerW` window banwata hai, aur har monitor ke liye ek kaali child window usme lagata hai. Windows 11 24H2 ke naye layout (jisme WorkerW, `Progman` ke andar hota hai) ko bhi handle karta hai.
-- `src/player.rs`: har window me `mpv.exe --wid=<window>` chalata hai. Fit mode ke hisaab se `--panscan` / `--keepaspect` set hota hai.
-- `src/engine.rs`: windows aur mpv processes ko manage karta hai, aur screen badalne par sab dobara bana deta hai.
+- `src/native.rs`: built-in video player (Media Foundation + Direct3D 11).
+- `src/player.rs`: backup player, har window me `mpv.exe --wid=<window>` chalata hai.
+- `src/engine.rs`: wallpaper ki windows aur players ko manage karta hai, aur screen badalne par sab dobara bana deta hai.
 - `src/ui.rs` + `src/theme.rs`: dark, glassy interface (custom title bar, sidebar, library cards, now-playing bar).
 - `src/splash.rs`: startup animation (transparent window, glass card, progress jo asli startup kaam se juda hai).
 - `src/thumbs.rs`: library thumbnails, background thread me bante hain aur disk par cache hote hain.
 - `installer/live-wallpaper.iss`: Inno Setup installer (Start menu + Desktop shortcut, uninstaller).
 - `build.rs` + `assets/app.ico`: exe me icon aur version info.
-- `src/app.rs`: Windows window setup, tray icon, aur UI ko asli engine se jodta hai.
+- `src/app.rs`: tray icon, aur zaroorat par UI window kholna / band karna.
+- `tests/`: har badlaav par app asli Windows desktop (Server 2022 aur 2025) pe chalta hai, screenshots aur memory/CPU naap ke saath.
 
 Startup card ka 😁 [Noto Emoji](https://github.com/googlefonts/noto-emoji) se hai (Apache License 2.0).
 
-mpv apne license (GPLv2+/LGPL) ke saath alag program ke roop me bundle hota hai.
+mpv (GPLv2+/LGPL) aur Vulkan loader (Apache 2.0) apne license ke saath alag program ke roop me bundle hota hai.

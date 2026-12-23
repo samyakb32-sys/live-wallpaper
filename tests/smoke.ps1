@@ -11,6 +11,10 @@ public class W {
   [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr h, uint m, IntPtr w, IntPtr l);
   [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
   [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
+  [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out RECT r);
+  [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
+  [DllImport("user32.dll")] public static extern void mouse_event(uint f, uint x, uint y, uint d, IntPtr e);
+  public struct RECT { public int L, T, R, B; }
 }
 "@
 [W]::SetProcessDPIAware() | Out-Null
@@ -39,14 +43,21 @@ function Measure-App($name, $seconds = 8) {
   Write-Host ("[{0}] processes={1} working-set={2:N0} MB private={3:N0} MB cpu={4:N1}% of one core" -f $name, $n, ($ws/1MB), ($priv/1MB), ($cpu/10/$seconds))
 }
 function Stop-App { Procs | Stop-Process -Force; Start-Sleep 1 }
-function Start-App($file, $settings, [switch]$Background) {
+# click at a position inside the app's window
+function Click-App($x, $y) {
+  $r = New-Object W+RECT; [W]::GetWindowRect([W]::FindWindow([NullString]::Value, "Live Wallpaper"), [ref]$r) | Out-Null
+  [W]::SetCursorPos($r.L + $x, $r.T + $y) | Out-Null; Start-Sleep -Milliseconds 300
+  [W]::mouse_event(2,0,0,0,[IntPtr]::Zero); Start-Sleep -Milliseconds 80; [W]::mouse_event(4,0,0,0,[IntPtr]::Zero); Start-Sleep 1
+}
+function Start-App($file, $settings, [switch]$Background, $Wait = 7) {
   Stop-App
-  $c = @{ skip_splash = $true; active = $true; path = $file; library = @($file) } + $settings
+  $c = @{ skip_splash = $true; active = $true; path = $file; library = @($file) }
+  foreach ($k in $settings.Keys) { $c[$k] = $settings[$k] }
   New-Item -ItemType Directory -Force (Split-Path $config) | Out-Null
   [IO.File]::WriteAllText($config, ($c | ConvertTo-Json))
   $script:proc = if ($Background) { Start-Process $App -ArgumentList "--background" -PassThru } else { Start-Process $App -PassThru }
   $null = $script:proc.Handle
-  Start-Sleep 7
+  Start-Sleep $Wait
   if ($script:proc.HasExited) { Write-Host ("APP EXITED with code 0x{0:X8}" -f $script:proc.ExitCode) }
 }
 function Close-Window { $h = [W]::FindWindow([NullString]::Value, "Live Wallpaper"); if ($h -ne [IntPtr]::Zero) { [W]::PostMessage($h, 0x10, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null }; Start-Sleep 3 }

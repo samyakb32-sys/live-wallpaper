@@ -20,6 +20,8 @@ pub const WARNING: Color32 = Color32::from_rgb(251, 191, 36);
 pub const DANGER: Color32 = Color32::from_rgb(248, 113, 113);
 
 pub fn apply(ctx: &egui::Context) {
+    // egui keeps one style for Windows' light mode and one for dark; always use ours.
+    ctx.set_theme(egui::Theme::Dark);
     let mut v = egui::Visuals::dark();
     v.panel_fill = BG;
     v.window_fill = SURFACE;
